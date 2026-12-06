@@ -1,0 +1,22 @@
+{
+  "name": "@anchorgraph/sdk",
+  "version": "1.0.0",
+  "description": "Zero-dependency TypeScript/JavaScript SDK for AnchorGraph permanent graph memory, token optimization, and MCP workflows.",
+  "type": "module",
+  "main": "./index.ts",
+  "types": "./index.ts",
+  "license": "AGPL-3.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/secrooq/AnchorGraph.git",
+    "directory": "sdks/typescript"
+  },
+  "keywords": [
+    "anchorgraph",
+    "ai-memory",
+    "knowledge-graph",
+    "mcp",
+    "token-optimization",
+    "llm-cost-optimization"
+  ]
+}

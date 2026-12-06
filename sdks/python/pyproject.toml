@@ -1,0 +1,15 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "anchorgraph-py"
+version = "1.0.0"
+description = "Zero-dependency Python SDK for AnchorGraph permanent graph memory, LangGraph, and CrewAI pipelines."
+requires-python = ">=3.10"
+license = { text = "AGPL-3.0" }
+keywords = ["anchorgraph", "ai-memory", "knowledge-graph", "mcp", "langgraph", "crewai"]
+
+[project.urls]
+Homepage = "https://github.com/secrooq/AnchorGraph"
+Repository = "https://github.com/secrooq/AnchorGraph"

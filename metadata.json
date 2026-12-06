@@ -1,0 +1,6 @@
+{
+  "name": "AnchorGraph",
+  "description": "Self-hostable graph-based permanent memory and MCP server for token optimization, AI model cost reduction, and identity-scoped long-term memory across coding agents and enterprise industries.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

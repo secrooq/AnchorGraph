@@ -1,0 +1,20 @@
+# AnchorGraph — Cloudflare Workers + Cloudflare Containers / Custom Origin Deployment
+# Deploy with: npx wrangler deploy
+# Set secrets via:
+#   npx wrangler secret put MCP_API_TOKEN
+#   npx wrangler secret put ANCHORGRAPH_ORIGIN   # When fronting a Docker/VPS host or Cloudflare Tunnel
+
+name = "anchorgraph-edge"
+main = "deploy/cloudflare-worker.ts"
+compatibility_date = "2026-01-15"
+
+# Option A: Cloudflare Containers (runs ./Dockerfile directly on Cloudflare's global edge)
+# Uncomment if your Cloudflare account has Containers enabled:
+# [[containers]]
+# class_name = "AnchorGraphContainer"
+# image = "./Dockerfile"
+# max_instances = 5
+
+[vars]
+# Optional: comma-separated CORS origins allowed to call /mcp or /api from browser apps
+ALLOWED_ORIGINS = "*"
