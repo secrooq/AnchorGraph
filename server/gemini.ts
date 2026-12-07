@@ -27,7 +27,7 @@ const SUPPORTED_PROVIDERS: LlmProviderStatus['supportedProviders'] = [
     id: 'gemini',
     label: 'Google Gemini',
     envVars: ['GEMINI_API_KEY'],
-    defaultModel: 'gemini-4-hydrogen',
+    defaultModel: 'gemini-2.5-flash',
   },
   {
     id: 'openai',
@@ -45,7 +45,7 @@ const SUPPORTED_PROVIDERS: LlmProviderStatus['supportedProviders'] = [
     id: 'bedrock',
     label: 'AWS Bedrock',
     envVars: ['BEDROCK_API_KEY', 'AWS_REGION'],
-    defaultModel: 'openai.gpt-oss-20b-1:0',
+    defaultModel: 'amazon.nova-lite-v1:0',
   },
   {
     id: 'groq',
@@ -95,7 +95,7 @@ function buildProviderConfig(forced?: LlmProviderId): ResolvedProvider | null {
     return {
       provider: 'gemini',
       label: 'Google Gemini',
-      model: overrideModel || 'gemini-4-hydrogen',
+      model: overrideModel || 'gemini-2.5-flash',
       apiKey,
     };
   };
@@ -189,7 +189,7 @@ function buildProviderConfig(forced?: LlmProviderId): ResolvedProvider | null {
     return {
       provider: 'bedrock',
       label: 'AWS Bedrock',
-      model: overrideModel || 'openai.gpt-oss-20b-1:0',
+      model: overrideModel || 'amazon.nova-lite-v1:0',
       apiKey,
       endpointUrl: `https://bedrock-runtime.${region}.amazonaws.com/openai/v1/chat/completions`,
     };
@@ -369,6 +369,14 @@ export interface ExtractedGraphDelta {
     replacementRef: string;
     reason: string;
   }>;
+  extractionTokensUsed: number;
+  providerLabel: string;
+}
+
+function estimateHeuristicTokens(text: string): number {
+  const clean = (text || '').trim();
+  if (!clean) return 0;
+  return Math.max(1, Math.ceil(clean.length / 4));
 }
 
 export async function extractInteractionGraph(
@@ -440,7 +448,7 @@ Return strict JSON matching this shape:
       contents: prompt,
       config: {
         systemInstruction,
-        ...(resolved.provider === 'gemini'
+        ...(resolved.provider === 'gemini' && resolved.model.startsWith('gemini-3')
           ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
           : {}),
         responseMimeType: 'application/json',
@@ -537,6 +545,11 @@ Return strict JSON matching this shape:
     }>;
   };
 
+  const extractionTokensUsed =
+    estimateHeuristicTokens(systemInstruction) +
+    estimateHeuristicTokens(prompt) +
+    estimateHeuristicTokens(rawText);
+
   return {
     summary: parsed.summary || 'Indexed interaction into project memory graph.',
     matchedExistingNodeIds: Array.isArray(parsed.matchedExistingNodeIds)
@@ -549,6 +562,7 @@ Return strict JSON matching this shape:
       summary: n.summary || '',
       details: n.details || '',
       filePath: n.filePath && n.filePath.trim().length > 0 ? n.filePath.trim() : null,
+      // AI-extracted facts require human approval before becoming pinned invariants
       pinned: Boolean(n.pinned),
     })),
     edges: (parsed.edges ?? []).slice(0, 12).map((e) => ({
@@ -562,6 +576,8 @@ Return strict JSON matching this shape:
       replacementRef: s.replacementRef,
       reason: s.reason || 'Superseded by newer verified decision',
     })),
+    extractionTokensUsed,
+    providerLabel: `${resolved.label} (${resolved.model})`,
   };
 }
 
@@ -659,7 +675,7 @@ Format Requirements:
       contents: prompt,
       config: {
         systemInstruction,
-        ...(resolved.provider === 'gemini'
+        ...(resolved.provider === 'gemini' && resolved.model.startsWith('gemini-3')
           ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
           : {}),
       },
@@ -685,19 +701,21 @@ export async function answerFromAssembledContext(params: {
   project: Project;
   query: string;
   promptPacket: string;
-}): Promise<string> {
+  allowedNodeIds?: string[];
+}): Promise<{ answer: string; citedNodeIds: string[] }> {
   const resolved = requireProvider();
 
   const systemInstruction =
-    'You answer questions strictly from a compact, token-budgeted memory packet. Never hallucinate or invent unrecorded facts.';
+    'You answer questions strictly from a compact, token-budgeted memory packet. Every factual claim MUST cite its exact [node_id] from the packet. Never hallucinate or invent unrecorded facts.';
 
   const userPrompt = `User / Agent Request: "${params.query}"
 
 Assembled Token-Budgeted Memory Packet (ONLY current, identity-scoped facts):
 ${params.promptPacket}
 
-Answer concisely and factually using ONLY the assembled packet above. Cite specific [node_id]s and exact file paths or records. If the assembled memory packet does not contain an answer, explicitly state what is missing rather than guessing.`;
+Answer concisely and factually using ONLY the assembled packet above. Cite specific [node_id]s inline for every claim. If the assembled memory packet does not contain an answer, explicitly state what is missing rather than guessing.`;
 
+  let answer = '';
   if (resolved.provider === 'gemini' || resolved.provider === 'vertex') {
     const ai = createGoogleGenAiClient(resolved);
     const response = await ai.models.generateContent({
@@ -705,18 +723,26 @@ Answer concisely and factually using ONLY the assembled packet above. Cite speci
       contents: userPrompt,
       config: {
         systemInstruction,
-        ...(resolved.provider === 'gemini'
+        ...(resolved.provider === 'gemini' && resolved.model.startsWith('gemini-3')
           ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
           : {}),
       },
     });
-    return (response.text ?? '').trim();
+    answer = (response.text ?? '').trim();
+  } else {
+    answer = await callOpenAiCompatibleChat({
+      resolved,
+      systemInstruction,
+      userPrompt,
+      jsonMode: false,
+    });
   }
 
-  return callOpenAiCompatibleChat({
-    resolved,
-    systemInstruction,
-    userPrompt,
-    jsonMode: false,
-  });
+  const allowedSet = new Set(params.allowedNodeIds ?? []);
+  const rawMatches = answer.match(/node_[a-zA-Z0-9_]+/g) ?? [];
+  const citedNodeIds = Array.from(
+    new Set(allowedSet.size > 0 ? rawMatches.filter((id) => allowedSet.has(id)) : rawMatches)
+  );
+
+  return { answer, citedNodeIds };
 }

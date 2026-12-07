@@ -1,25 +1,27 @@
 #!/usr/bin/env node
 /**
- * AnchorGraph Silent Background Auto-Capture Hook
+ * AnchorGraph Background Auto-Capture Hook
  *
- * Compatible with Claude Code (PostToolUse / Stop hooks), Cursor, Hermes,
- * OpenCode, and custom CLI agent hooks.
+ * Verified for Claude Code (PostToolUse / Stop hooks) and Cursor (afterFileEdit).
+ * Reads hook event JSON from stdin, filters noisy read-only events, and archives
+ * confirmed outcomes into AnchorGraph using a server-verified Bearer token.
  *
- * Reads hook event JSON from stdin, filters noisy read-only events, and
- * archives confirmed outcomes into AnchorGraph with strict per-user scoping.
+ * Security:
+ *   - Requires ANCHORGRAPH_TOKEN (user-scoped Bearer token issued by AnchorGraph).
+ *   - Identity is derived strictly from the Bearer token on the server; never
+ *     sends spoofable identity headers.
+ *   - Unattended hook captures never auto-pin invariants.
  *
  * Environment variables:
+ *   ANCHORGRAPH_TOKEN    (REQUIRED: user-scoped ag_tok_... Bearer token)
  *   ANCHORGRAPH_URL      (default: http://localhost:3000)
- *   ANCHORGRAPH_PROJECT  (default: proj_checkout_ledger)
- *   ANCHORGRAPH_USER     (default: dev@company.com)
+ *   ANCHORGRAPH_PROJECT  (default: proj_default)
  *   ANCHORGRAPH_AGENT    (default: Claude Code)
- *   ANCHORGRAPH_TOKEN    (optional Bearer token when MCP_API_TOKEN is set)
  *   ANCHORGRAPH_SKIP_AI  ("true" to archive raw log without LLM extraction)
  */
 
 const BASE_URL = (process.env.ANCHORGRAPH_URL || 'http://localhost:3000').replace(/\/+$/, '');
-const PROJECT_ID = process.env.ANCHORGRAPH_PROJECT || 'proj_checkout_ledger';
-const USER_ID = process.env.ANCHORGRAPH_USER || 'dev@company.com';
+const PROJECT_ID = process.env.ANCHORGRAPH_PROJECT || 'proj_default';
 const AGENT_NAME = process.env.ANCHORGRAPH_AGENT || 'Claude Code';
 const API_TOKEN = (process.env.ANCHORGRAPH_TOKEN || '').trim();
 const SKIP_AI = process.env.ANCHORGRAPH_SKIP_AI === 'true';
@@ -35,6 +37,11 @@ async function readStdin() {
 }
 
 async function main() {
+  if (!API_TOKEN) {
+    // Fail silently so host IDE is never blocked when token is not yet configured
+    return;
+  }
+
   const raw = await readStdin();
   if (!raw) return;
 
@@ -69,25 +76,19 @@ async function main() {
 
   if (commandOrPrompt.trim().length < 2) return;
 
-  const headers = {
-    'Content-Type': 'application/json',
-    'X-AnchorGraph-User': USER_ID,
-  };
-  if (API_TOKEN) {
-    headers.Authorization = `Bearer ${API_TOKEN}`;
-  }
-
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 6000);
 
   try {
     await fetch(`${BASE_URL}/api/projects/${encodeURIComponent(PROJECT_ID)}/interactions`, {
       method: 'POST',
-      headers,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${API_TOKEN}`,
+      },
       signal: controller.signal,
       body: JSON.stringify({
         agentName: AGENT_NAME,
-        userId: USER_ID,
         sessionId: String(event.session_id || `hook_${Date.now().toString(36)}`),
         kind: toolName === 'Bash' ? 'command' : 'agent_result',
         commandOrPrompt,

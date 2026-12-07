@@ -5,17 +5,20 @@ import {
   GitBranch,
   History,
   Layers,
+  LogOut,
   Menu,
   Moon,
   Network,
   Plug,
   Plus,
+  ShieldAlert,
   Sun,
   TrendingDown,
-  Users,
+  UserCheck,
   X,
 } from 'lucide-react';
-import { api } from './lib/api';
+import { api, setAuthToken } from './lib/api';
+import { AuthGate } from './components/AuthGate';
 import { CaptureModal, type ModalMode } from './components/CaptureModal';
 import { CostOptimizerView } from './components/CostOptimizerView';
 import { GraphCanvas } from './components/GraphCanvas';
@@ -24,9 +27,9 @@ import { MemoryStreamView } from './components/MemoryStreamView';
 import { NodeInspector } from './components/NodeInspector';
 import { OnboardingView } from './components/OnboardingView';
 import type {
+  AuthSessionState,
   EdgeRelation,
   IndustryDomain,
-  InteractionKind,
   MemoryStatus,
   NodeType,
   Project,
@@ -38,9 +41,9 @@ type ActiveTab = 'graph' | 'stream' | 'onboarding' | 'cost' | 'mcp';
 const NAV_ITEMS: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'graph', label: 'Knowledge Graph', icon: Network },
   { id: 'onboarding', label: 'Context Assembly', icon: Layers },
-  { id: 'cost', label: 'Cost & Token ROI', icon: TrendingDown },
+  { id: 'cost', label: 'Cost & Governance', icon: TrendingDown },
   { id: 'stream', label: 'Memory Stream', icon: History },
-  { id: 'mcp', label: 'MCP & Self-Host', icon: Plug },
+  { id: 'mcp', label: 'MCP & Tokens', icon: Plug },
 ];
 
 export default function App() {
@@ -49,16 +52,24 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<ActiveTab>('graph');
   const [modalMode, setModalMode] = useState<ModalMode>(null);
 
+  // Server-enforced authentication state (in-memory only)
+  const [authChecking, setAuthChecking] = useState(true);
+  const [authSession, setAuthSession] = useState<AuthSessionState | null>(null);
+
   const [projects, setProjects] = useState<Project[]>([]);
   const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
   const [graphData, setGraphData] = useState<ProjectGraphPayload | null>(null);
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
 
-  // Global enterprise identity scope controls
-  const [activeUserScope, setActiveUserScope] = useState<string>('all');
+  // Server-derived scope + optional admin-only audited cross-scope override
+  const [activeUserScope, setActiveUserScope] = useState<string>('');
   const [includeShared, setIncludeShared] = useState<boolean>(true);
+  const [auditPanelOpen, setAuditPanelOpen] = useState<boolean>(false);
+  const [auditDraftScope, setAuditDraftScope] = useState<string>('all');
+  const [auditDraftReason, setAuditDraftReason] = useState<string>('');
+  const [appliedAuditReason, setAppliedAuditReason] = useState<string>('');
 
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -68,23 +79,60 @@ export default function App() {
     else root.classList.remove('dark');
   }, [isDark]);
 
+  useEffect(() => {
+    api
+      .getAuthStatus()
+      .then((status) => {
+        setAuthSession(status);
+        if (status.authenticated && status.userId) {
+          setActiveUserScope(status.userId);
+        }
+      })
+      .catch(() => {
+        setAuthSession({
+          authenticated: false,
+          setupRequired: false,
+          userId: null,
+          role: null,
+          authSource: 'none',
+          envPasswordConfigured: false,
+        });
+      })
+      .finally(() => setAuthChecking(false));
+  }, []);
+
   const showNotice = useCallback((msg: string) => {
     setNotice(msg);
     setTimeout(() => {
       setNotice((prev) => (prev === msg ? null : prev));
-    }, 3800);
+    }, 4000);
   }, []);
 
-  const loadGraph = useCallback(async (projectId: string) => {
-    const payload = await api.getProjectGraph(projectId);
-    setGraphData(payload);
-    setSelectedNodeId((prev) =>
-      prev && payload.nodes.some((n) => n.id === prev) ? prev : null
-    );
-  }, []);
+  const authenticatedUserId = authSession?.userId ?? '';
+  const isAdmin = authSession?.role === 'admin';
+
+  const loadGraph = useCallback(
+    async (projectId: string, overrideScope?: string, overrideReason?: string, overrideShared?: boolean) => {
+      const scopeToUse = overrideScope ?? (activeUserScope || authenticatedUserId);
+      const reasonToUse = overrideReason ?? appliedAuditReason;
+      const sharedToUse = overrideShared ?? includeShared;
+      const isCross = isAdmin && scopeToUse && scopeToUse !== authenticatedUserId;
+
+      const payload = await api.getProjectGraph(projectId, {
+        scopeUser: isCross ? scopeToUse : undefined,
+        includeShared: sharedToUse,
+        auditReason: isCross ? reasonToUse : undefined,
+      });
+      setGraphData(payload);
+      setSelectedNodeId((prev) =>
+        prev && payload.nodes.some((n) => n.id === prev) ? prev : null
+      );
+    },
+    [activeUserScope, appliedAuditReason, authenticatedUserId, includeShared, isAdmin]
+  );
 
   const loadWorkspace = useCallback(
-    async (preferredProjectId?: string) => {
+    async (preferredProjectId?: string, initialUser?: string) => {
       setLoading(true);
       setError(null);
       try {
@@ -96,7 +144,7 @@ export default function App() {
             : list[0]?.id ?? null;
         setActiveProjectId(chosenId);
         if (chosenId) {
-          await loadGraph(chosenId);
+          await loadGraph(chosenId, initialUser || authenticatedUserId, '', true);
         }
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to reach AnchorGraph server.');
@@ -104,31 +152,63 @@ export default function App() {
         setLoading(false);
       }
     },
-    [loadGraph]
+    [authenticatedUserId, loadGraph]
   );
 
-  useEffect(() => {
-    loadWorkspace();
-  }, [loadWorkspace]);
+  const handleAuthenticated = async (token: string, session: AuthSessionState) => {
+    setAuthToken(token);
+    setAuthSession(session);
+    const user = session.userId ?? '';
+    setActiveUserScope(user);
+    setAppliedAuditReason('');
+    setAuditPanelOpen(false);
+    await loadWorkspace(undefined, user);
+  };
+
+  const handleSignOut = async () => {
+    try {
+      await api.logout();
+    } catch {
+      // ignore logout error
+    }
+    setAuthToken(null);
+    setGraphData(null);
+    setProjects([]);
+    setActiveProjectId(null);
+    setSelectedNodeId(null);
+    setAppliedAuditReason('');
+    setAuditPanelOpen(false);
+    const status = await api.getAuthStatus().catch(() => ({
+      authenticated: false,
+      setupRequired: false,
+      userId: null,
+      role: null,
+      authSource: 'none' as const,
+      envPasswordConfigured: false,
+    }));
+    setAuthSession(status);
+  };
 
   const refreshActiveProject = useCallback(async () => {
     if (!activeProjectId) return;
-    const [{ projects: list }, payload] = await Promise.all([
+    const [{ projects: list }, _] = await Promise.all([
       api.listProjects(),
-      api.getProjectGraph(activeProjectId),
+      loadGraph(activeProjectId),
     ]);
     setProjects(list);
-    setGraphData(payload);
-  }, [activeProjectId]);
+    void _;
+  }, [activeProjectId, loadGraph]);
 
   const handleSwitchProject = async (nextId: string) => {
     setActiveProjectId(nextId);
-    setActiveUserScope('all');
+    setActiveUserScope(authenticatedUserId);
+    setAppliedAuditReason('');
+    setAuditPanelOpen(false);
     setSelectedNodeId(null);
     setSidebarOpen(false);
     setLoading(true);
     try {
-      await loadGraph(nextId);
+      await loadGraph(nextId, authenticatedUserId, '', includeShared);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to switch project.');
     } finally {
@@ -136,35 +216,56 @@ export default function App() {
     }
   };
 
+  const handleToggleIncludeShared = async (nextVal: boolean) => {
+    setIncludeShared(nextVal);
+    if (!activeProjectId) return;
+    try {
+      await loadGraph(activeProjectId, activeUserScope || authenticatedUserId, appliedAuditReason, nextVal);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to reload scope.');
+    }
+  };
+
+  const handleEnableCrossScopeAudit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeProjectId || !isAdmin) return;
+    if (auditDraftReason.trim().length < 5) {
+      showNotice('Provide an audit reason (minimum 5 characters) before reading other scopes.');
+      return;
+    }
+    setLoading(true);
+    setError(null);
+    try {
+      await loadGraph(activeProjectId, auditDraftScope, auditDraftReason.trim(), includeShared);
+      setActiveUserScope(auditDraftScope);
+      setAppliedAuditReason(auditDraftReason.trim());
+      setAuditPanelOpen(false);
+      showNotice(`Cross-scope audit active (${auditDraftScope}) — logged to audit_events.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to open cross-scope audit.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleExitCrossScopeAudit = async () => {
+    if (!activeProjectId) return;
+    setActiveUserScope(authenticatedUserId);
+    setAppliedAuditReason('');
+    setAuditDraftReason('');
+    await loadGraph(activeProjectId, authenticatedUserId, '', includeShared);
+    showNotice(`Returned to personal scope (${authenticatedUserId}).`);
+  };
+
   const handleInspectNodeFromOtherTab = (nodeId: string) => {
     setSelectedNodeId(nodeId);
     setActiveTab('graph');
   };
 
-  const handleSubmitInteraction = async (input: {
-    agentName: string;
-    userId: string;
-    sessionId: string;
-    kind: InteractionKind;
-    commandOrPrompt: string;
-    rawOutput: string;
-    skipAi: boolean;
-  }) => {
-    if (!activeProjectId) return;
-    const result = await api.recordInteraction(activeProjectId, input);
+  const handleInteractionCommitted = async (summaryMsg: string, firstNodeId?: string) => {
     await refreshActiveProject();
-    if (result.createdNodes.length > 0) {
-      setSelectedNodeId(result.createdNodes[0].id);
-    }
-    const supNote =
-      result.supersededNodeIds.length > 0
-        ? `, superseded ${result.supersededNodeIds.length} stale`
-        : '';
-    showNotice(
-      result.createdNodes.length > 0
-        ? `Compiled memory (${input.userId}): +${result.createdNodes.length} nodes, +${result.createdEdges.length} edges${supNote}.`
-        : 'Interaction archived to memory stream.'
-    );
+    if (firstNodeId) setSelectedNodeId(firstNodeId);
+    showNotice(summaryMsg);
   };
 
   const handleSubmitNode = async (input: {
@@ -211,17 +312,29 @@ export default function App() {
     domain: IndustryDomain;
   }) => {
     const { project } = await api.createProject(input);
-    await loadWorkspace(project.id);
+    setActiveUserScope(authenticatedUserId);
+    setAppliedAuditReason('');
+    await loadWorkspace(project.id, authenticatedUserId);
     setActiveTab('graph');
     showNotice(`Created workspace "${project.name}".`);
   };
 
   const handleLaunchTemplate = async (domain: IndustryDomain) => {
     const { project } = await api.createProjectFromTemplate(domain);
-    setActiveUserScope('all');
-    await loadWorkspace(project.id);
+    if (isAdmin) {
+      // Sample workspaces contain multiple sample identities; audit-log opening the sample
+      const reason = `Inspecting optional sample template (${domain})`;
+      setActiveUserScope('all');
+      setAppliedAuditReason(reason);
+      const { projects: list } = await api.listProjects();
+      setProjects(list);
+      setActiveProjectId(project.id);
+      await loadGraph(project.id, 'all', reason, true);
+    } else {
+      await loadWorkspace(project.id, authenticatedUserId);
+    }
     setActiveTab('graph');
-    showNotice(`Launched "${project.name}" permanent-memory workspace.`);
+    showNotice(`Launched optional sample workspace "${project.name}".`);
   };
 
   const handleUpdateNode = async (
@@ -242,11 +355,18 @@ export default function App() {
     await refreshActiveProject();
   };
 
+  const handleCheckFileSync = async (nodeId: string) => {
+    if (!activeProjectId) return;
+    const { node } = await api.checkNodeSync(activeProjectId, nodeId);
+    await refreshActiveProject();
+    showNotice(`File sync check for ${node.filePath ?? node.label}: ${node.fileSyncStatus ?? 'untracked'}.`);
+  };
+
   const handleSupersedeNode = async (oldNodeId: string, newNodeId: string, reason: string) => {
     if (!activeProjectId) return;
     await api.supersedeNode(activeProjectId, oldNodeId, { newNodeId, reason });
     await refreshActiveProject();
-    showNotice('Marked outdated fact superseded and linked replacement.');
+    showNotice('Marked outdated fact superseded and logged audit event.');
   };
 
   const handleDeleteNode = async (nodeId: string) => {
@@ -274,6 +394,26 @@ export default function App() {
     await refreshActiveProject();
   };
 
+  const handleHardDeleteIdentity = async (targetUserId: string, reason: string) => {
+    if (!activeProjectId) return;
+    await api.hardDeleteIdentity(activeProjectId, targetUserId, reason);
+    await refreshActiveProject();
+  };
+
+  const handleRetentionPurge = async (
+    olderThanDays: number,
+    includeSupersededOnly: boolean,
+    reason: string
+  ) => {
+    if (!activeProjectId) return;
+    await api.purgeRetention(activeProjectId, {
+      olderThanDays,
+      includeSupersededOnly,
+      auditReason: reason,
+    });
+    await refreshActiveProject();
+  };
+
   const handleExportSnapshot = async () => {
     if (!activeProjectId || !graphData) return;
     const snapshot = await api.exportSnapshot(activeProjectId);
@@ -287,15 +427,36 @@ export default function App() {
     showNotice('Exported portable JSON graph snapshot.');
   };
 
+  if (authChecking) {
+    return (
+      <div className="h-screen w-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-xs font-mono text-slate-500">
+        Verifying server session…
+      </div>
+    );
+  }
+
+  if (!authSession?.authenticated) {
+    return (
+      <AuthGate
+        setupRequired={Boolean(authSession?.setupRequired)}
+        envPasswordConfigured={Boolean(authSession?.envPasswordConfigured)}
+        isDark={isDark}
+        onToggleTheme={() => setIsDark((d) => !d)}
+        onAuthenticated={handleAuthenticated}
+      />
+    );
+  }
+
   const activeNavLabel = NAV_ITEMS.find((i) => i.id === activeTab)?.label ?? 'Knowledge Graph';
   const activeProject = graphData?.project ?? projects.find((p) => p.id === activeProjectId) ?? null;
-  const identityUsers = graphData?.identities?.users ?? ['org-shared'];
+  const identityUsers = graphData?.identities?.users ?? [authenticatedUserId, 'org-shared'];
   const currentCount = graphData?.nodes.filter((n) => n.status === 'current').length ?? 0;
   const staleCount = graphData?.nodes.filter((n) => n.status !== 'current').length ?? 0;
+  const totalVisibleNodes = graphData?.nodes.length ?? 0;
+  const isCrossScopeActive = isAdmin && activeUserScope !== authenticatedUserId;
 
   return (
     <div className="h-screen w-screen overflow-hidden flex bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100">
-      {/* Mobile Sidebar Backdrop */}
       {sidebarOpen && (
         <div
           className="fixed inset-0 z-30 bg-slate-950/40 lg:hidden"
@@ -309,7 +470,6 @@ export default function App() {
           sidebarOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        {/* Brand Header */}
         <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800 shrink-0">
           <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-slate-100 whitespace-nowrap">
             AnchorGraph
@@ -366,39 +526,99 @@ export default function App() {
           )}
         </div>
 
-        {/* Identity Scope Selector (Multi-User Enterprise Isolation) */}
+        {/* Authenticated Server-Derived Identity Scope */}
         <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-2">
-          <label
-            htmlFor="identity-scope-selector"
-            className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400"
-          >
-            <Users className="w-3 h-3" />
-            Identity Scope
-          </label>
-          <select
-            id="identity-scope-selector"
-            value={activeUserScope}
-            onChange={(e) => setActiveUserScope(e.target.value)}
-            className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
-          >
-            <option value="all">All Identities ({identityUsers.length})</option>
-            {identityUsers.map((u) => (
-              <option key={u} value={u}>
-                {u}
-              </option>
-            ))}
-          </select>
+          <div className="flex items-center justify-between">
+            <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <UserCheck className="w-3 h-3" />
+              Verified Identity
+            </span>
+            <span className="text-[10px] font-mono uppercase text-slate-500 dark:text-slate-400">
+              {authSession.role}
+            </span>
+          </div>
 
-          {activeUserScope !== 'all' && activeUserScope !== 'org-shared' && (
+          <div className="px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-slate-900 dark:text-slate-100 truncate">
+            {authenticatedUserId}
+          </div>
+
+          {!isCrossScopeActive && (
             <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer pt-0.5">
               <input
                 type="checkbox"
                 checked={includeShared}
-                onChange={(e) => setIncludeShared(e.target.checked)}
+                onChange={(e) => handleToggleIncludeShared(e.target.checked)}
                 className="rounded border-slate-300 text-blue-600 focus:ring-blue-600"
               />
               Include org-shared invariants
             </label>
+          )}
+
+          {/* Admin-Only Audited Cross-Scope Disclosure */}
+          {isAdmin && (
+            <div className="pt-1.5 border-t border-slate-100 dark:border-slate-800">
+              {isCrossScopeActive ? (
+                <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 space-y-1.5">
+                  <div className="flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                    <ShieldAlert className="w-3 h-3 shrink-0" />
+                    Audit: {activeUserScope}
+                  </div>
+                  <p className="text-[10px] text-amber-700 dark:text-amber-400 truncate">
+                    {appliedAuditReason}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleExitCrossScopeAudit}
+                    className="text-[11px] font-medium text-amber-900 dark:text-amber-200 underline"
+                  >
+                    Exit Cross-Scope Audit
+                  </button>
+                </div>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setAuditPanelOpen((v) => !v)}
+                    className="text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:underline"
+                  >
+                    {auditPanelOpen ? 'Cancel Cross-Scope Audit' : 'Admin Cross-Scope Audit…'}
+                  </button>
+                  {auditPanelOpen && (
+                    <form onSubmit={handleEnableCrossScopeAudit} className="mt-2 space-y-2">
+                      <select
+                        value={auditDraftScope}
+                        onChange={(e) => setAuditDraftScope(e.target.value)}
+                        className="w-full px-2 py-1 text-[11px] font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                      >
+                        <option value="all">All Identities ({identityUsers.length})</option>
+                        {identityUsers
+                          .filter((u) => u !== authenticatedUserId)
+                          .map((u) => (
+                            <option key={u} value={u}>
+                              {u}
+                            </option>
+                          ))}
+                      </select>
+                      <input
+                        type="text"
+                        required
+                        minLength={5}
+                        value={auditDraftReason}
+                        onChange={(e) => setAuditDraftReason(e.target.value)}
+                        placeholder="Required audit reason (logged)"
+                        className="w-full px-2 py-1 text-[11px] bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded"
+                      />
+                      <button
+                        type="submit"
+                        className="w-full py-1 text-[11px] font-medium rounded bg-amber-600 text-white hover:bg-amber-700"
+                      >
+                        Log &amp; Open Audit View
+                      </button>
+                    </form>
+                  )}
+                </>
+              )}
+            </div>
           )}
         </div>
 
@@ -408,7 +628,7 @@ export default function App() {
             const active = activeTab === id;
             const count =
               id === 'graph'
-                ? currentCount
+                ? totalVisibleNodes
                 : id === 'stream'
                   ? graphData?.interactions.length
                   : id === 'mcp'
@@ -459,9 +679,9 @@ export default function App() {
               </div>
               <div>
                 <div className="text-sm font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                  {identityUsers.length}
+                  {totalVisibleNodes}
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">Scopes</div>
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">Total</div>
               </div>
             </div>
           )}
@@ -471,20 +691,29 @@ export default function App() {
               type="button"
               onClick={handleExportSnapshot}
               disabled={!graphData}
-              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-50"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100 disabled:opacity-50"
             >
               <Download className="w-3.5 h-3.5" />
-              Export JSON
+              Export
             </button>
 
             <button
               type="button"
               onClick={() => setIsDark((d) => !d)}
               aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
-              className="inline-flex items-center gap-1.5 px-2 py-1 text-xs font-medium rounded text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium rounded text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800"
             >
               {isDark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
               {isDark ? 'Light' : 'Dark'}
+            </button>
+
+            <button
+              type="button"
+              onClick={handleSignOut}
+              title="Sign out"
+              className="inline-flex items-center gap-1 text-xs font-medium text-slate-500 hover:text-red-600 dark:hover:text-red-400"
+            >
+              <LogOut className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -492,7 +721,6 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 flex flex-col min-w-0 h-full">
-        {/* Contextual Top Bar */}
         <header className="h-14 px-5 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-4 shrink-0">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -512,20 +740,22 @@ export default function App() {
               <h1 className="text-sm font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap truncate">
                 {activeNavLabel}
               </h1>
-              {activeUserScope !== 'all' && (
-                <>
-                  <span aria-hidden="true" className="hidden sm:inline">·</span>
-                  <span className="hidden sm:inline font-mono text-xs text-blue-600 dark:text-blue-400 truncate">
-                    {activeUserScope}
-                  </span>
-                </>
-              )}
+              <span aria-hidden="true" className="hidden sm:inline">·</span>
+              <span
+                className={`hidden sm:inline font-mono text-xs truncate ${
+                  isCrossScopeActive
+                    ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                    : 'text-blue-600 dark:text-blue-400'
+                }`}
+              >
+                {isCrossScopeActive ? `Audit: ${activeUserScope}` : authenticatedUserId}
+              </span>
             </div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
             {notice && (
-              <span className="hidden md:inline text-xs text-blue-700 dark:text-blue-300 truncate max-w-xs">
+              <span className="hidden md:inline text-xs text-blue-700 dark:text-blue-300 truncate max-w-sm">
                 {notice}
               </span>
             )}
@@ -541,14 +771,13 @@ export default function App() {
           </div>
         </header>
 
-        {/* Viewport Body */}
         <main className="flex-1 min-h-0 overflow-hidden">
           {error ? (
             <div className="p-8 max-w-lg mx-auto text-center">
               <p className="text-sm font-semibold text-red-600 dark:text-red-400">{error}</p>
               <button
                 type="button"
-                onClick={() => loadWorkspace()}
+                onClick={() => loadWorkspace(activeProjectId ?? undefined)}
                 className="mt-4 px-4 py-2 text-xs font-medium rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900"
               >
                 Retry Connection
@@ -565,11 +794,14 @@ export default function App() {
                 <GraphCanvas
                   nodes={graphData.nodes}
                   edges={graphData.edges}
-                  activeUserScope={activeUserScope}
+                  activeUserScope={activeUserScope || authenticatedUserId}
                   includeShared={includeShared}
                   selectedNodeId={selectedNodeId}
                   onSelectNode={setSelectedNodeId}
                   onOpenAddNode={() => setModalMode('node')}
+                  onOpenCapture={() => setModalMode('interaction')}
+                  onOpenMcp={() => setActiveTab('mcp')}
+                  onOpenTemplates={() => setActiveTab('cost')}
                   isDark={isDark}
                 />
               </div>
@@ -577,9 +809,11 @@ export default function App() {
                 nodes={graphData.nodes}
                 edges={graphData.edges}
                 interactions={graphData.interactions}
+                auditEvents={graphData.auditEvents ?? []}
                 selectedNodeId={selectedNodeId}
                 onSelectNode={setSelectedNodeId}
                 onUpdateNode={handleUpdateNode}
+                onCheckFileSync={handleCheckFileSync}
                 onSupersedeNode={handleSupersedeNode}
                 onDeleteNode={handleDeleteNode}
                 onCreateEdge={handleCreateEdge}
@@ -590,7 +824,7 @@ export default function App() {
             <MemoryStreamView
               interactions={graphData.interactions}
               nodes={graphData.nodes}
-              activeUserScope={activeUserScope}
+              activeUserScope={activeUserScope || authenticatedUserId}
               includeShared={includeShared}
               onInspectNode={handleInspectNodeFromOtherTab}
               onOpenCapture={() => setModalMode('interaction')}
@@ -600,7 +834,10 @@ export default function App() {
               project={graphData.project}
               nodes={graphData.nodes}
               users={identityUsers}
-              activeUserScope={activeUserScope}
+              authenticatedUserId={authenticatedUserId}
+              isAdmin={isAdmin}
+              activeUserScope={activeUserScope || authenticatedUserId}
+              auditReason={appliedAuditReason}
               includeShared={includeShared}
               onInspectNode={handleInspectNodeFromOtherTab}
               onAfterAssemble={refreshActiveProject}
@@ -609,15 +846,21 @@ export default function App() {
             <CostOptimizerView
               project={graphData.project}
               savingsSummary={graphData.savingsSummary}
+              auditEvents={graphData.auditEvents ?? []}
+              identities={identityUsers}
+              authenticatedUserId={authenticatedUserId}
+              isAdmin={isAdmin}
               onLaunchTemplate={handleLaunchTemplate}
+              onHardDeleteIdentity={handleHardDeleteIdentity}
+              onRetentionPurge={handleRetentionPurge}
               onGoToAssemble={() => setActiveTab('onboarding')}
               onGoToMcp={() => setActiveTab('mcp')}
             />
           ) : (
             <McpConnectView
               project={graphData.project}
-              users={identityUsers}
-              activeUserScope={activeUserScope}
+              authenticatedUserId={authenticatedUserId}
+              isAdmin={isAdmin}
               mcpLogs={graphData.mcpLogs}
               onRefreshGraph={refreshActiveProject}
             />
@@ -625,13 +868,14 @@ export default function App() {
         </main>
       </div>
 
-      {/* Capture / Add Node / New Project Modal */}
       <CaptureModal
         mode={modalMode}
+        projectId={activeProjectId}
         nodes={graphData?.nodes ?? []}
-        defaultUserId={activeUserScope}
+        authenticatedUserId={authenticatedUserId}
+        isAdmin={isAdmin}
         onClose={() => setModalMode(null)}
-        onSubmitInteraction={handleSubmitInteraction}
+        onInteractionCommitted={handleInteractionCommitted}
         onSubmitNode={handleSubmitNode}
         onSubmitProject={handleSubmitProject}
       />

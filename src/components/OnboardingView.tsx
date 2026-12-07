@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowUpRight, Check, Copy, Loader2, Search } from 'lucide-react';
+import { ArrowUpRight, Check, ChevronDown, ChevronRight, Copy, Loader2, Search, ShieldAlert } from 'lucide-react';
 import { api } from '../lib/api';
 import { NODE_TYPE_META } from '../lib/graphMeta';
 import type {
@@ -13,35 +13,21 @@ interface OnboardingViewProps {
   project: Project;
   nodes: GraphNode[];
   users: string[];
+  authenticatedUserId: string;
+  isAdmin: boolean;
   activeUserScope: string;
+  auditReason: string;
   includeShared: boolean;
   onInspectNode: (nodeId: string) => void;
   onAfterAssemble?: () => void;
 }
 
-const TARGET_AGENTS = [
-  'Google Antigravity',
-  'Hermes',
-  'OpenClaw',
+const VERIFIED_TARGET_AGENTS = [
   'Claude Code',
-  'OpenCode',
-  'Muse Code',
-  'Grok',
-  'Pi',
-  'ChatGPT',
-  'LangGraph',
-  'CrewAI',
-  'Custom Harness',
-  'Kilo Code',
   'Cursor',
-  'OpenAI Codex',
   'Windsurf',
   'Cline',
-  'Zed',
-  'T3 Code',
-  'Replit',
-  'Bolt',
-  'Lovable',
+  'Custom Agent / SDK',
 ];
 
 const BUDGET_PRESETS = [400, 800, 1500, 3000];
@@ -50,27 +36,26 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   project,
   nodes,
   users,
+  authenticatedUserId,
+  isAdmin,
   activeUserScope,
+  auditReason,
   includeShared,
   onInspectNode,
   onAfterAssemble,
 }) => {
-  // Token-Budgeted Context Assembler state
-  const [queryText, setQueryText] = useState(
-    project.id === 'proj_checkout_ledger'
-      ? 'Fix concurrent webhook retry lock and rawBody middleware order'
-      : ''
-  );
+  const [queryText, setQueryText] = useState('');
   const [scopeUser, setScopeUser] = useState<string>(activeUserScope);
+  const [localAuditReason, setLocalAuditReason] = useState<string>(auditReason);
   const [withShared, setWithShared] = useState<boolean>(includeShared);
   const [tokenBudget, setTokenBudget] = useState<number>(800);
   const [assembleLoading, setAssembleLoading] = useState(false);
   const [assembleError, setAssembleError] = useState<string | null>(null);
   const [assembled, setAssembled] = useState<ContextAssemblyPayload | null>(null);
   const [copiedPacket, setCopiedPacket] = useState(false);
+  const [showExcluded, setShowExcluded] = useState(false);
 
-  // Scoped Onboarding Brief state
-  const [targetAgent, setTargetAgent] = useState('Google Antigravity');
+  const [targetAgent, setTargetAgent] = useState('Claude Code');
   const [focusArea, setFocusArea] = useState('');
   const [briefLoading, setBriefLoading] = useState(false);
   const [briefError, setBriefError] = useState<string | null>(null);
@@ -82,6 +67,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
   }, [activeUserScope]);
 
   useEffect(() => {
+    setLocalAuditReason(auditReason);
+  }, [auditReason]);
+
+  useEffect(() => {
     setWithShared(includeShared);
   }, [includeShared]);
 
@@ -91,13 +80,27 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     return map;
   }, [nodes]);
 
-  const runAssembly = async (opts?: { synthesize?: boolean; overrideQuery?: string; overrideUser?: string; overrideBudget?: number }) => {
+  const isCrossScope = isAdmin && scopeUser !== authenticatedUserId;
+
+  const runAssembly = async (opts?: {
+    synthesize?: boolean;
+    overrideQuery?: string;
+    overrideUser?: string;
+    overrideBudget?: number;
+  }) => {
     const q = (opts?.overrideQuery ?? queryText).trim();
-    const u = opts?.overrideUser ?? scopeUser;
+    const u = isAdmin ? (opts?.overrideUser ?? scopeUser) : authenticatedUserId;
     const budget = opts?.overrideBudget ?? tokenBudget;
     if (opts?.overrideQuery !== undefined) setQueryText(opts.overrideQuery);
-    if (opts?.overrideUser !== undefined) setScopeUser(opts.overrideUser);
+    if (opts?.overrideUser !== undefined && isAdmin) setScopeUser(opts.overrideUser);
     if (opts?.overrideBudget !== undefined) setTokenBudget(opts.overrideBudget);
+
+    if (isAdmin && u !== authenticatedUserId && localAuditReason.trim().length < 5) {
+      setAssembleError(
+        'Admin cross-scope reads require an audit reason (min 5 characters) to be logged in audit_events.'
+      );
+      return;
+    }
 
     setAssembleLoading(true);
     setAssembleError(null);
@@ -109,6 +112,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
         includeSuperseded: false,
         tokenBudget: budget,
         synthesize: Boolean(opts?.synthesize),
+        auditReason: isAdmin && u !== authenticatedUserId ? localAuditReason.trim() : undefined,
       });
       setAssembled(result);
       onAfterAssemble?.();
@@ -119,64 +123,42 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
     }
   };
 
-  // Auto-run fast deterministic assembly on mount or project switch so the user immediately sees token savings
   useEffect(() => {
-    const defaultQuery =
-      project.id === 'proj_checkout_ledger'
-        ? 'Fix concurrent webhook retry lock and rawBody middleware order'
-        : '';
-    setQueryText(defaultQuery);
-    runAssembly({ synthesize: false, overrideQuery: defaultQuery });
+    if (nodes.length === 0) {
+      setAssembled(null);
+      setQueryText('');
+      return;
+    }
+    if (!isCrossScope || localAuditReason.trim().length >= 5) {
+      runAssembly({ synthesize: false, overrideQuery: '' });
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id]);
+  }, [project.id, nodes.length > 0]);
 
   const handleGenerateBrief = async (e: React.FormEvent) => {
     e.preventDefault();
+    const u = isAdmin ? scopeUser : authenticatedUserId;
+    if (isAdmin && u !== authenticatedUserId && localAuditReason.trim().length < 5) {
+      setBriefError('Admin cross-scope brief generation requires an audit reason (min 5 chars).');
+      return;
+    }
     setBriefLoading(true);
     setBriefError(null);
     try {
       const generated = await api.generateBrief(project.id, {
         targetAgent,
-        userId: scopeUser,
+        userId: u,
         includeShared: withShared,
         focusArea: focusArea.trim(),
+        auditReason: isAdmin && u !== authenticatedUserId ? localAuditReason.trim() : undefined,
       });
       setBrief(generated);
     } catch (err) {
-      setBriefError(err instanceof Error ? err.message : 'Failed to synthesize onboarding brief.');
+      setBriefError(err instanceof Error ? err.message : 'Failed to synthesize handoff brief.');
     } finally {
       setBriefLoading(false);
     }
   };
-
-  const sampleScenarios = useMemo(() => {
-    if (project.id === 'proj_checkout_ledger') {
-      return [
-        {
-          label: 'Maya: Ledger advisory lock & webhook retries',
-          query: 'How do we prevent duplicate ledger entries on concurrent Stripe webhook retries?',
-          user: 'maya@acme.dev',
-        },
-        {
-          label: 'Devon: Seat proration draft (isolated to Devon)',
-          query: 'prorationDraft minor units calculation rules',
-          user: 'devon@acme.dev',
-        },
-        {
-          label: 'Maya asking about Devon WIP (proves zero leakage)',
-          query: 'prorationDraft seat proration rules',
-          user: 'maya@acme.dev',
-        },
-      ];
-    }
-    return [
-      {
-        label: 'Active invariants & recent changes',
-        query: 'current architecture decisions and modified files',
-        user: 'all',
-      },
-    ];
-  }, [project.id]);
 
   return (
     <div className="h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-6">
@@ -187,7 +169,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             Assemble Context for Next Request
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Returns only the current, identity-scoped memories needed for this request—filtering out superseded facts and other users&apos; private context to keep token cost flat as history grows.
+            Server-enforced scoped retrieval using SQLite FTS5 BM25 + 128-dim FNV-1a trigram hash cosine (lexical, non-neural) + 1-hop graph expansion. Superseded facts and unauthorized user scopes are excluded before prompt packing.
           </p>
 
           <form
@@ -212,25 +194,34 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  User Identity Scope
+                  Server-Enforced Scope
                 </label>
-                <select
-                  value={scopeUser}
-                  onChange={(e) => setScopeUser(e.target.value)}
-                  className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
-                >
-                  <option value="all">All Identities</option>
-                  {users.map((u) => (
-                    <option key={u} value={u}>
-                      {u}
-                    </option>
-                  ))}
-                </select>
+                {isAdmin ? (
+                  <select
+                    value={scopeUser}
+                    onChange={(e) => setScopeUser(e.target.value)}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                  >
+                    <option value={authenticatedUserId}>{authenticatedUserId} (self)</option>
+                    {users
+                      .filter((u) => u !== authenticatedUserId)
+                      .map((u) => (
+                        <option key={u} value={u}>
+                          Audit: {u}
+                        </option>
+                      ))}
+                    <option value="all">Audit: All Identities (Admin)</option>
+                  </select>
+                ) : (
+                  <div className="px-2.5 py-1.5 text-xs font-mono bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-slate-700 dark:text-slate-300 truncate">
+                    {authenticatedUserId}
+                  </div>
+                )}
               </div>
 
               <div>
                 <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                  Token Budget
+                  Token Budget (<code className="font-mono">chars/4</code>)
                 </label>
                 <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-slate-800/80 rounded-md">
                   {BUDGET_PRESETS.map((b) => (
@@ -264,6 +255,22 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
               </div>
             </div>
 
+            {isCrossScope && (
+              <div className="p-3 rounded-md bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 space-y-1.5">
+                <label className="flex items-center gap-1.5 text-[11px] font-semibold text-amber-800 dark:text-amber-300">
+                  <ShieldAlert className="w-3.5 h-3.5" />
+                  Admin Cross-Scope Audit Reason (Required &amp; Logged)
+                </label>
+                <input
+                  type="text"
+                  value={localAuditReason}
+                  onChange={(e) => setLocalAuditReason(e.target.value)}
+                  placeholder="e.g. Incident review INC-418: checking shared lock invariant"
+                  className="w-full px-2.5 py-1.5 text-xs bg-white dark:bg-slate-950 border border-amber-300 dark:border-amber-800 rounded text-slate-900 dark:text-slate-100"
+                />
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-2 pt-1">
               <button
                 type="submit"
@@ -283,25 +290,6 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
             </div>
           </form>
 
-          {/* Isolation & Freshness Proof Scenarios */}
-          <div className="mt-3 pt-3 border-t border-slate-100 dark:border-slate-800 flex flex-col gap-1">
-            <span className="text-[11px] text-slate-500 dark:text-slate-400">
-              Test identity isolation & freshness:
-            </span>
-            <div className="flex flex-col items-start gap-1">
-              {sampleScenarios.map((s) => (
-                <button
-                  key={s.label}
-                  type="button"
-                  onClick={() => runAssembly({ overrideQuery: s.query, overrideUser: s.user, synthesize: false })}
-                  className="text-left text-xs text-blue-600 dark:text-blue-400 hover:underline"
-                >
-                  {s.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
           {assembleError && (
             <div className="mt-4 p-3 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
               {assembleError}
@@ -311,7 +299,13 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
           {assembleLoading && (
             <div className="mt-6 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
               <Loader2 className="w-4 h-4 animate-spin text-blue-600" />
-              Running entity, keyword, and 1-hop graph retrieval within {tokenBudget} tokens…
+              Running FTS5 BM25 + FNV-1a trigram hash + 1-hop graph retrieval within {tokenBudget} tokens…
+            </div>
+          )}
+
+          {nodes.length === 0 && !assembleLoading && (
+            <div className="mt-6 p-4 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-600 dark:text-slate-400">
+              This workspace has no indexed memories yet. Click <strong className="font-semibold text-slate-800 dark:text-slate-200">Record Interaction</strong> in the top bar or connect an agent via <strong className="font-semibold text-slate-800 dark:text-slate-200">MCP &amp; Self-Host</strong> to start assembling context packets.
             </div>
           )}
 
@@ -322,49 +316,63 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 <div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">Packet Size</div>
                   <div className="mt-0.5 text-lg font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {assembled.metrics.assembledTokens} <span className="text-xs font-normal text-slate-500">/ {assembled.scope.tokenBudget} tok</span>
+                    {assembled.metrics.assembledTokens}{' '}
+                    <span className="text-xs font-normal text-slate-500">/ {assembled.scope.tokenBudget} tok</span>
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Full History Cost</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Full Workspace Text</div>
                   <div className="mt-0.5 text-lg font-mono font-semibold tabular-nums text-slate-600 dark:text-slate-400">
                     {assembled.metrics.fullHistoryTokens} <span className="text-xs font-normal">tok</span>
                   </div>
                 </div>
                 <div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Token Reduction</div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">Packet vs. Full History</div>
                   <div className="mt-0.5 text-lg font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                    {assembled.metrics.reductionPercent}% <span className="text-xs font-normal">saved</span>
+                    {assembled.metrics.reductionPercent}% <span className="text-xs font-normal">smaller</span>
                   </div>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
-                <span>Engine: FTS5 BM25 + Vector + 1-Hop Graph</span>
-                {assembled.metrics.latencyMs !== undefined && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span>{assembled.metrics.latencyMs} ms</span>
-                  </>
-                )}
-                <span aria-hidden="true">·</span>
-                <span>Included: {assembled.metrics.includedNodeCount} current</span>
-                <span aria-hidden="true">·</span>
-                <span>Excluded stale: {assembled.metrics.excludedSupersededCount}</span>
-                <span aria-hidden="true">·</span>
-                <span>Isolated other-user: {assembled.metrics.excludedOtherUserCount}</span>
-                <span aria-hidden="true">·</span>
-                <span>Budget-trimmed: {assembled.metrics.excludedOverBudgetCount}</span>
+              <div className="space-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums">
+                <div>
+                  Engine: {assembled.metrics.retrievalEngine} · Tokenizer: {assembled.metrics.tokenizer}
+                </div>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {assembled.metrics.latencyMs !== undefined && <span>{assembled.metrics.latencyMs} ms</span>}
+                  <span>Included: {assembled.metrics.includedNodeCount} current</span>
+                  <span>Excluded stale: {assembled.metrics.excludedSupersededCount}</span>
+                  <span>Isolated other-user: {assembled.metrics.excludedOtherUserCount}</span>
+                  <span>Budget-trimmed: {assembled.metrics.excludedOverBudgetCount}</span>
+                </div>
               </div>
 
+              {/* Grounded Answer with Verified Citations */}
               {assembled.answer && (
-                <div className="p-4 rounded-md bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900">
-                  <h3 className="text-xs font-semibold text-blue-900 dark:text-blue-200 mb-1.5">
-                    Grounded Answer (Computed Strictly From Packet Below)
+                <div className="p-4 rounded-md bg-blue-50/60 dark:bg-blue-950/30 border border-blue-200/80 dark:border-blue-900 space-y-2.5">
+                  <h3 className="text-xs font-semibold text-blue-900 dark:text-blue-200">
+                    Grounded Answer (Strictly From Packet Below)
                   </h3>
                   <div className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-wrap">
                     {assembled.answer}
                   </div>
+                  {assembled.citedNodeIds && assembled.citedNodeIds.length > 0 && (
+                    <div className="pt-2 border-t border-blue-200/60 dark:border-blue-900/80 flex flex-wrap items-center gap-2">
+                      <span className="text-[11px] font-semibold text-blue-800 dark:text-blue-300">
+                        Verified citations:
+                      </span>
+                      {assembled.citedNodeIds.map((id) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => onInspectNode(id)}
+                          className="text-[11px] font-mono text-blue-700 dark:text-blue-300 underline hover:opacity-80"
+                        >
+                          [{id}]
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -398,10 +406,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 </pre>
               </div>
 
-              {/* Ranked Selected Memories with Selection Signals */}
+              {/* Ranked Selected Memories with Node ID, Score & Signals */}
               <div>
                 <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-2">
-                  Selected Memories & Retrieval Signals
+                  Selected Memories &amp; Retrieval Signals ({assembled.items.length})
                 </h3>
                 {assembled.items.length === 0 ? (
                   <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -416,8 +424,11 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                             <span className={`font-mono font-semibold ${NODE_TYPE_META[item.node.type].textClass}`}>
                               {NODE_TYPE_META[item.node.type].short}
                             </span>
+                            <span className="font-mono text-slate-700 dark:text-slate-300">[{item.node.id}]</span>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono">{item.node.userId}</span>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono tabular-nums">score {item.score}</span>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono tabular-nums">{item.tokens} tok</span>
                             <span aria-hidden="true">·</span>
@@ -443,17 +454,53 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                   </ul>
                 )}
               </div>
+
+              {/* Expandable Excluded Nodes Proof Log */}
+              {assembled.excludedItems && assembled.excludedItems.length > 0 && (
+                <div className="pt-3 border-t border-slate-100 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setShowExcluded((v) => !v)}
+                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-slate-100"
+                  >
+                    {showExcluded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                    Excluded Nodes Log ({assembled.excludedItems.length})
+                  </button>
+                  {showExcluded && (
+                    <ul className="mt-2 divide-y divide-slate-100 dark:divide-slate-800 text-[11px] font-mono">
+                      {assembled.excludedItems.map((ex, i) => (
+                        <li key={`${ex.nodeId}_${i}`} className="py-1.5 flex items-center justify-between gap-2">
+                          <span className="text-slate-600 dark:text-slate-400 truncate">
+                            {ex.nodeId} · {ex.label} ({ex.userId})
+                          </span>
+                          <span
+                            className={`shrink-0 font-semibold ${
+                              ex.reason === 'other_user'
+                                ? 'text-blue-600 dark:text-blue-400'
+                                : ex.reason === 'superseded'
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-slate-500'
+                            }`}
+                          >
+                            {ex.reason}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </div>
           )}
         </section>
 
-        {/* Right Column: Instant Scoped Agent Onboarding Brief */}
+        {/* Right Column: Instant Scoped Agent Handoff Brief */}
         <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
           <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
             New Agent Handoff Brief
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Switch between Antigravity, Kilo Code, Cursor, Claude Code, Codex, or Cline with zero memory loss. Generates a fresh, current-facts-only handoff scoped to <code className="font-mono">{scopeUser}</code>.
+            Transfer current-facts context between Claude Code, Cursor, Windsurf, Cline, or a custom agent scoped strictly to <code className="font-mono">{isAdmin ? scopeUser : authenticatedUserId}</code>.
           </p>
 
           <form onSubmit={handleGenerateBrief} className="mt-4 space-y-3">
@@ -466,7 +513,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({
                 onChange={(e) => setTargetAgent(e.target.value)}
                 className="w-full px-3 py-2 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
               >
-                {TARGET_AGENTS.map((agent) => (
+                {VERIFIED_TARGET_AGENTS.map((agent) => (
                   <option key={agent} value={agent}>
                     {agent}
                   </option>

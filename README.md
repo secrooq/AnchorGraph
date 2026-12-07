@@ -1,189 +1,188 @@
-# AnchorGraph — Permanent Graph Memory, Token & AI Cost Optimizer (MCP + REST)
+<div align="center">
 
-**AnchorGraph** is an open-source, self-hostable, graph-based permanent memory server built for **token optimization**, **AI model cost reduction**, and **identity-scoped long-term memory** across coding agents, multi-agent pipelines, and enterprise workflows.
+# AnchorGraph
 
-- **Triple-Stream Hybrid Retrieval in One SQLite File**: **SQLite FTS5 BM25 (Porter-stemmed)** + **128-dim Local Semantic Cosine Vectors** + **1-Hop Relational Graph Traversal** — zero external vector DB or Neo4j required.
-- **22+ Agents & Frameworks**: **ChatGPT**, **LangGraph**, **CrewAI**, **Hermes**, **OpenClaw**, **Claude Code**, **OpenCode**, **Muse AI / Muse Code**, **Grok**, **Pi**, **Google Antigravity**, **Kilo Code**, **Cursor**, **OpenAI Codex**, **Windsurf**, **Cline**, **Zed**, **T3 Code**, **Replit**, **Bolt**, **Lovable**, and **any Custom Harness**.
-- **Bring Your Own AI Provider**: **OpenAI**, **Google Gemini**, **Google Vertex AI**, **AWS Bedrock**, **Groq**, **OpenRouter**, **DeepSeek**, **Cloudflare Workers AI**, **Ollama / vLLM / LiteLLM**, or **zero API keys** (pure deterministic local SQLite retrieval).
-- **Deploy Anywhere**: Local Node 22+, Docker Compose, **Cloudflare (Workers Edge Gateway + Containers / Tunnel)**, Fly.io, Railway, Render, or any custom VPS.
+### Self-Hostable Versioned Graph Memory & MCP Server for Coding Agents
 
----
+[![Server License: AGPL-3.0](https://img.shields.io/badge/server_license-AGPL--3.0-blue.svg)](./LICENSE)
+[![SDK License: MIT](https://img.shields.io/badge/SDKs-MIT-emerald.svg)](./sdks/typescript/LICENSE)
+[![CI](https://github.com/secrooq/AnchorGraph/actions/workflows/ci.yml/badge.svg)](https://github.com/secrooq/AnchorGraph/actions/workflows/ci.yml)
+[![MCP Protocol](https://img.shields.io/badge/MCP-2025--03--26-0f172a.svg)](#verified-agent-integrations)
 
-## Reproducible Benchmark (`npm run benchmark`)
+**Server-side Bearer auth · Hybrid lexical+graph retrieval · Supersede audit trail · GDPR per-identity erasure**
 
-Measured live against AnchorGraph's SQLite FTS5 BM25 + Local Cosine Vector + 1-Hop Graph engine (`tokenBudget: 800`, private user + `org-shared` scope, with superseded facts & other users' private records present):
+[Quickstart](#quickstart) · [Security Model](#security-model) · [Verified Benchmarks & Evals](#verified-benchmarks--evals) · [Verified Agents](#verified-agent-integrations) · [License Split](#license)
 
-| Stored Memories | Full-History Tokens | AnchorGraph Packet | Token Reduction | Median Latency | Stale Leakage | Cross-User Leakage |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 25 | 1,808 tok | 792 tok | **56.2%** | 3.0 ms | **0%** | **0%** |
-| 100 | 7,496 tok | 789 tok | **89.5%** | 4.9 ms | **0%** | **0%** |
-| 250 | 19,028 tok | 801 tok | **95.8%** | 9.3 ms | **0%** | **0%** |
-
-Reproduce locally anytime:
-```bash
-npm run benchmark
-```
+</div>
 
 ---
 
-## Key Features
+## What AnchorGraph Actually Is
 
-- **Triple-Stream Hybrid Search (Zero External Databases)** — Combines SQLite FTS5 BM25, persisted local semantic cosine vectors, exact entity/path matching, and 1-hop knowledge graph expansion inside one `./data/anchorgraph.db` WAL file.
-- **Strict Token-Budgeted Context Assembly (`assemble_context`)** — Enforces a hard token budget per request and meters cumulative token savings in SQLite alongside a multi-model monthly dollar calculator.
-- **Multi-User & Enterprise Identity Isolation** — Tags every memory with `userId`, `agentName`, `appId`, and `sessionId` so private user/patient/tenant records never leak while sharing `org-shared` invariants.
-- **Visual Graph Governance & Automatic Fact Superseding** — Inspect entities visually, pin non-negotiable invariants, and trace `SUPERSEDES` edges so outdated decisions, dosages, or policies never re-enter prompts.
-- **One-Command CLI + Silent Background Auto-Capture Hooks** — Install background hooks (`scripts/hooks/capture-hook.mjs`) for Claude Code, Cursor, Hermes, and OpenCode so confirmed edits and command outputs are captured automatically.
-- **Thin TypeScript & Python SDKs** — Zero-dependency clients in `sdks/typescript` (`@anchorgraph/sdk`) and `sdks/python` (`anchorgraph-py`) with drop-in LangGraph and CrewAI helpers.
-- **Model & Provider Agnostic** — Swap between OpenAI, Gemini, Vertex AI, AWS Bedrock, Groq, OpenRouter, DeepSeek, Cloudflare Workers AI, or local Ollama with a single `.env` variable.
+AnchorGraph is a local-first, self-hostable knowledge graph memory server (SQLite + Express + Streamable HTTP MCP) built for coding agents and engineering teams. Instead of replaying an unbounded chat transcript on every turn, AnchorGraph stores versioned facts (`architecture`, `decision`, `file`, `command`, `bug`, `agent_run`), tracks superseded decisions with an immutable audit trail, and assembles a token-budgeted context packet scoped strictly to the authenticated caller.
 
----
+### Technical Architecture (No Hidden Magic)
 
-## Use Cases
-
-| Domain / Workflow | How AnchorGraph Is Used |
+| Subsystem | Actual Implementation |
 | :--- | :--- |
-| **Multi-Agent Coding & Zero-Amnesia Handoffs** | Switch between Antigravity, Hermes, OpenClaw, Claude Code, OpenCode, Cursor, Pi, or Muse Code mid-sprint without losing architecture invariants or mixing engineers' WIP branches. |
-| **LangGraph, CrewAI & ChatGPT Production Workflows** | Replace unbounded chat history windows with a 2-call memory graph (`load_memory` -> agent -> `save_memory`) to cut input token spend by 70–95%. |
-| **Healthcare** | Patient-scoped (`patient:*`) longitudinal care graphs with pinned allergy invariants and automatic superseding when medication dosages change. |
-| **Defense & Aerospace** | Clearance-compartmented mission intelligence (`clearance:*`) enforcing SOP invariants and superseding outdated ROE/telemetry rules. |
-| **Education** | Persistent student mastery & IEP graphs (`student:*`) tracking learning gaps while updating curriculum goals across semesters. |
-| **E-Commerce** | Customer sizing, preferences, and order-history memory (`cust:*`) paired with fresh pricing and return policies. |
-| **Sales & Revenue** | Account-scoped deal memory (`acct:*`) tracking champions, legal redlines, and superseding outdated commercial proposals. |
-| **Marketing** | Brand-voice invariants (`brand:*`) and superseded campaign guidelines shared across content agents. |
-| **Customer Support** | Tenant-isolated SLA terms, escalation histories, and resolved incident memory (`tenant:*`). |
+| **Storage** | Embedded SQLite (`better-sqlite3`, WAL mode) stored locally at `data/anchorgraph.db` |
+| **Authentication** | Server-side `Authorization: Bearer <token>` (SHA-256 hashed in `api_tokens`, HMAC session tokens, or `MCP_API_TOKEN` via `crypto.timingSafeEqual`). Client headers like `X-AnchorGraph-User` are **ignored**. |
+| **Retrieval Engine** | **SQLite FTS5 BM25 + 128-dim FNV-1a trigram hash cosine (lexical, non-neural) + 1-hop graph neighborhood expansion**. Deterministic, zero external embedding API required. *(Caveat: lexical trigrams do not perform deep neural semantic paraphrase matching.)* |
+| **Tokenizer** | `chars-div-4-heuristic` (`Math.ceil(chars / 4)`), labeled explicitly in UI and telemetry. |
+| **Write Safety** | 2-step **Diff-Before-Compile** preview (`POST /interactions/preview` → human review → `POST /interactions/commit`). Unattended MCP/hook captures never auto-pin invariants. |
+| **Governance** | Immutable `audit_events` log (`SUPERSEDE`, `RESTORE`, `CROSS_SCOPE_READ`, `HARD_DELETE_IDENTITY`, `RETENTION_PURGE`, `TOKEN_CREATED`, `TOKEN_REVOKED`), SHA-256 `FILE` node drift checks, per-identity hard delete, and admin retention purge. |
 
 ---
 
-## Step 1: Self-Host on Docker, Cloudflare, or Custom Hosting
+## Security Model
 
-### Option A: Docker Compose (VPS / Local / Coolify / Dokploy)
+1. **First-Run Admin Claim:** On a fresh database (when `ANCHORGRAPH_ADMIN_PASSWORD` is unset), AnchorGraph boots into a one-time Admin Claim screen. The password is salted and hashed with `crypto.scrypt` in SQLite `admin_credentials` and locked once claimed. In production, set `ANCHORGRAPH_ADMIN_PASSWORD` and `ANCHORGRAPH_SESSION_SECRET` via environment variables.
+2. **Scoped Bearer Tokens:** Admins mint per-user Bearer tokens (`ag_tok_...`, displayed once and stored only as SHA-256 hashes in `api_tokens`). Every REST and `/mcp` call derives `userId` and `role` strictly from the verified token on the server.
+3. **No Silent Cross-User Reads:** Non-admin callers can only read their own identity plus `org-shared` records. Cross-scope reads (`userId: "all"`) are restricted to admins and require an explicit written `auditReason`, which is persisted in `audit_events`.
+4. **In-Memory Browser Sessions:** The web UI keeps session/API Bearer tokens strictly in React memory (never `localStorage` or `sessionStorage`).
+5. **Hard Erasure & Retention:** `DELETE /api/projects/:id/identities/:userId` removes an identity's nodes, interactions, and tokens (preserving an erasure audit entry). Admins can purge aged non-pinned superseded records via `POST /api/projects/:id/retention/purge`.
+
+---
+
+## Quickstart
 
 ```bash
 git clone https://github.com/secrooq/AnchorGraph.git
 cd AnchorGraph
+npm install
 cp .env.example .env
-# Edit .env and configure ANY ONE AI provider below (or leave blank for zero-key SQLite mode)
+npm run dev
+```
+
+Open `http://localhost:3000`:
+1. Claim the initial admin password (or set `ANCHORGRAPH_ADMIN_PASSWORD` in `.env` before starting).
+2. Open **MCP & Self-Host → Scoped API Tokens** to mint a user-scoped `ag_tok_...` Bearer token for your coding agent.
+3. Connect one of the 5 verified agent connectors below.
+
+### Optional AI Provider Configuration (Extraction & Synthesis)
+
+AnchorGraph works with zero LLM keys for deterministic lexical+graph retrieval (`assemble_context` and manual/raw logging). To enable single-pass LLM fact extraction (`POST /interactions/preview`) or grounded answer synthesis (`synthesize: true`), set any one provider in `.env` (real, current provider models):
+
+| Provider | Environment Variables | Default Model |
+| :--- | :--- | :--- |
+| **Google Gemini** | `GEMINI_API_KEY`, `GEMINI_MODEL` | `gemini-2.5-flash` |
+| **OpenAI** | `OPENAI_API_KEY`, `OPENAI_MODEL` | `gpt-4.1-mini` |
+| **AWS Bedrock** | `BEDROCK_API_KEY`, `BEDROCK_REGION`, `BEDROCK_MODEL` | `amazon.nova-lite-v1:0` |
+| **Groq** | `GROQ_API_KEY`, `GROQ_MODEL` | `llama-3.3-70b-versatile` |
+| **OpenRouter** | `OPENROUTER_API_KEY`, `OPENROUTER_MODEL` | `google/gemini-2.5-flash` |
+| **DeepSeek** | `DEEPSEEK_API_KEY`, `DEEPSEEK_MODEL` | `deepseek-chat` |
+| **Cloudflare Workers AI** | `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_MODEL` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
+| **Google Vertex AI** | `VERTEX_PROJECT_ID`, `VERTEX_LOCATION`, `VERTEX_ACCESS_TOKEN`, `VERTEX_MODEL` | `gemini-2.5-flash` |
+| **Custom OpenAI-Compatible** | `CUSTOM_LLM_BASE_URL`, `CUSTOM_LLM_API_KEY`, `CUSTOM_LLM_MODEL` | User-specified |
+
+---
+
+## Verified Agent Integrations
+
+Every connector below has been verified against AnchorGraph's Bearer-authenticated Streamable HTTP MCP endpoint (`POST /mcp?projectId=...`) or REST API. Generate ready-to-paste configs with `node scripts/install-agent.mjs --agent <name>`.
+
+| Connector | Transport | Auth Header | Config Target |
+| :--- | :--- | :--- | :--- |
+| **Claude Code** | Streamable HTTP MCP + `PostToolUse` hook | `Authorization: Bearer ${ANCHORGRAPH_TOKEN}` | `claude mcp add` / `.claude/settings.json` |
+| **Cursor** | Streamable HTTP MCP + `afterFileEdit` hook | `Authorization: Bearer ${env:ANCHORGRAPH_TOKEN}` | `.cursor/mcp.json` / `.cursor/hooks.json` |
+| **Windsurf** | Streamable HTTP MCP | `Authorization: Bearer ${env:ANCHORGRAPH_TOKEN}` | `~/.codeium/windsurf/mcp_config.json` |
+| **Cline** | Streamable HTTP MCP | `Authorization: Bearer ${env:ANCHORGRAPH_TOKEN}` | `cline_mcp_settings.json` |
+| **Custom Agent / SDKs** | REST + MCP + MIT TS & Python SDKs | `Authorization: Bearer <token>` | `sdks/typescript`, `sdks/python` |
+
+**Planned / Community (not end-to-end verified in CI):** OpenAI Codex CLI, Zed, OpenCode, LangGraph, CrewAI, ChatGPT Actions. Community PRs with automated tests are welcome.
+
+### Example: Claude Code
+
+```bash
+export ANCHORGRAPH_TOKEN="ag_tok_your_user_scoped_token"
+
+claude mcp add --transport http anchorgraph "http://localhost:3000/mcp?projectId=proj_default" \
+  --header "Authorization: Bearer ${ANCHORGRAPH_TOKEN}" \
+  --header "X-MCP-Client: claude-code"
+```
+
+### Example: TypeScript SDK (MIT Licensed)
+
+```ts
+import { AnchorGraphClient } from './sdks/typescript/index.ts';
+
+const memory = new AnchorGraphClient({
+  baseUrl: 'http://localhost:3000',
+  projectId: 'proj_default',
+  apiToken: process.env.ANCHORGRAPH_TOKEN!,
+});
+
+const packet = await memory.assembleContext({
+  query: 'How do we prevent concurrent Stripe webhook double-postings?',
+  tokenBudget: 800,
+});
+```
+
+---
+
+## Verified Benchmarks & Evals
+
+All numbers below are reproducible directly from this repository (`npm run eval` and `npm run benchmark`, executed automatically in GitHub Actions CI).
+
+### 1. 25-Question Fixed-Seed Eval Suite (`npm run eval`)
+
+Fixed corpus of 70 nodes (5 superseded decision pairs, 10 private user nodes across `alice@eval.dev` and `bob@eval.dev`, 15 shared engineering nodes, and 40 background distractors), tested both in-process and over local loopback HTTP with SHA-256 Bearer authentication and deliberate spoofed `X-AnchorGraph-User` headers:
+
+| Metric | Measured Result | Notes |
+| :--- | ---: | :--- |
+| **Recall@5** (23 retrieval Qs) | **100.0%** (23/23) | Ground-truth target node inside top-5 results |
+| **Recall@8** (23 retrieval Qs) | **100.0%** (23/23) | Ground-truth target node inside top-8 results |
+| **Mean Reciprocal Rank (MRR)** | **1.000** | 1.000 = target node ranked #1 on every retrieval Q |
+| **Stale Fact Leakage** (25 Qs) | **0.0%** (0 leaks) | Superseded facts excluded by default |
+| **Cross-User Leakage** (50 runs) | **0.0%** (0 leaks) | Includes adversarial cross-user & spoofed-header probes |
+| **In-Process SQLite Latency** | **p50 2.98 ms / p95 4.55 ms** | Direct `assembleScopedContext()` |
+| **End-to-End HTTP + Bearer Latency** | **p50 7.87 ms / p95 11.28 ms** | Loopback HTTP + SHA-256 token lookup + SQLite |
+
+*Caveat: This is a synthetic fixed-seed engineering corpus with exact/near-lexical technical terms. Because retrieval is lexical (FTS5 BM25 + FNV-1a trigram hash cosine), pure synonym/paraphrase queries without overlapping keywords will score lower than neural dense embeddings.*
+
+### 2. Token-Budget Benchmark vs. Worst-Case Naive Replay (`npm run benchmark`)
+
+Measures gross prompt packet size (`chars-div-4-heuristic`, 800-token target budget) compared to a **worst-case naive baseline** that replays every stored memory on every turn:
+
+| Stored Memories | Naive Full-History | AnchorGraph Packet | Gross Token Reduction | In-Process Median Latency | Stale Leakage | Cross-User Leakage |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 25 | 1,808 tok | 803 tok | **55.6%** | 1.93 ms | 0% | 0% |
+| 100 | 7,496 tok | 800 tok | **89.3%** | 4.00 ms | 0% | 0% |
+| 250 | 19,028 tok | 812 tok | **95.7%** | 6.58 ms | 0% | 0% |
+
+**Important Cost Caveat:** Real-world **net** savings depend on (a) what percentage of turns would otherwise replay long history (many coding sessions already use prompt caching or short windows), and (b) the LLM token overhead spent compiling memories on write turns (`extractionTokensUsed`). AnchorGraph tracks both **gross avoided tokens** and **extraction LLM overhead** separately in its live telemetry dashboard, and provides an interactive sensitivity calculator rather than fixed ROI promises.
+
+---
+
+## Deployment
+
+### Docker Compose (Self-Hosted)
+
+```bash
+cp .env.example .env
+# Set ANCHORGRAPH_ADMIN_PASSWORD and ANCHORGRAPH_SESSION_SECRET in .env
 docker compose up -d
 ```
 
-### Option B: Cloudflare (Workers Edge Auth Gateway + Cloudflare Tunnel or Containers)
+### Cloudflare Containers / Custom Hosting
 
-AnchorGraph includes `wrangler.toml`, `deploy/cloudflare-worker.ts`, and `deploy/DEPLOYMENT.md`:
-
-```bash
-# Front your self-hosted Docker/Tunnel origin with Cloudflare edge HTTPS, CORS & Bearer auth
-npx wrangler secret put ANCHORGRAPH_ORIGIN
-npx wrangler secret put MCP_API_TOKEN
-npx wrangler deploy
-```
-
-See [deploy/DEPLOYMENT.md](./deploy/DEPLOYMENT.md) for **Cloudflare Containers**, **Cloudflare Tunnel (`cloudflared`)**, **Fly.io**, **Railway**, **Render**, and **Caddy/Nginx VPS** guides.
-
-### Option C: Local Node.js (Node 22+)
-
-```bash
-npm install && npm run build && npm run start
-```
-
-### Supported AI Providers (Server-Side `.env`)
-
-| Provider | `LLM_PROVIDER` | Required `.env` Variables | Default Model |
-| :--- | :--- | :--- | :--- |
-| **Google Gemini** | `gemini` | `GEMINI_API_KEY` | `gemini-4-hydrogen` |
-| **OpenAI** | `openai` | `OPENAI_API_KEY` | `gpt-4o-mini` |
-| **Google Vertex AI** | `vertex` | `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION`, `GOOGLE_VERTEX_API_KEY` | `gemini-2.5-flash` |
-| **AWS Bedrock** | `bedrock` | `BEDROCK_API_KEY`, `AWS_REGION` | `openai.gpt-oss-20b-1:0` |
-| **Groq** | `groq` | `GROQ_API_KEY` | `llama-3.3-70b-versatile` |
-| **OpenRouter** | `openrouter` | `OPENROUTER_API_KEY` | `openai/gpt-4o-mini` |
-| **DeepSeek** | `deepseek` | `DEEPSEEK_API_KEY` | `deepseek-chat` |
-| **Cloudflare Workers AI** | `cloudflare` | `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID` | `@cf/meta/llama-3.3-70b-instruct-fp8-fast` |
-| **Ollama / vLLM / LiteLLM** | `custom` | `LLM_BASE_URL`, `LLM_MODEL` (optional `LLM_API_KEY`) | `llama3.1:8b` |
+See `wrangler.jsonc`, `Dockerfile`, and `docker-compose.yml` for containerized deployment behind HTTPS with persistent volume storage for `data/anchorgraph.db`.
 
 ---
 
-## Step 2: Connect Agents, Auto-Capture Hooks & SDKs
+## Domain Templates & Regulated Industries Notice
 
-### Unified CLI (`anchorgraph`)
+AnchorGraph includes optional starter templates for **Software Engineering**, **E-Commerce**, **Education**, **Sales & RevOps**, **Marketing**, and **Customer Support**.
 
-```bash
-# List all 22 supported agents & frameworks
-node scripts/anchorgraph-cli.mjs connect --list
-
-# Generate config for Hermes, OpenClaw, Claude Code, OpenCode, Muse, Grok, Pi, ChatGPT, LangGraph, CrewAI, etc.
-node scripts/anchorgraph-cli.mjs connect hermes --project proj_checkout_ledger --user dev@company.com
-node scripts/anchorgraph-cli.mjs connect openclaw --project proj_checkout_ledger --user dev@company.com
-node scripts/anchorgraph-cli.mjs connect opencode --project proj_checkout_ledger --user dev@company.com
-
-# Install silent background auto-capture hooks (Claude Code, Cursor, Hermes, OpenCode)
-node scripts/anchorgraph-cli.mjs install-hooks --agent claude-code --project proj_checkout_ledger --user dev@company.com
-```
-
-### TypeScript SDK (`sdks/typescript`)
-
-```ts
-import { AnchorGraphClient } from "./sdks/typescript";
-
-const memory = new AnchorGraphClient({
-  baseUrl: "http://localhost:3000",
-  projectId: "proj_checkout_ledger",
-  defaultUserId: "dev@company.com",
-});
-
-const { promptPacket, metrics } = await memory.assembleContext({
-  query: "webhook retry idempotency lock",
-  tokenBudget: 800,
-});
-
-await memory.remember({
-  agentName: "Custom Harness",
-  commandOrPrompt: "Add DLQ retry backoff",
-  rawOutput: "Updated src/routes/stripeWebhook.ts with exponential backoff.",
-});
-```
-
-### Python SDK (`sdks/python` — LangGraph & CrewAI Ready)
-
-```python
-from anchorgraph import AnchorGraphClient, create_langgraph_nodes, crewai_mcp_server_params
-
-client = AnchorGraphClient(
-    base_url="http://localhost:3000",
-    project_id="proj_checkout_ledger",
-    default_user_id="dev@company.com",
-)
-
-# Direct retrieval & persistence
-packet = client.assemble_context("webhook retry lock", token_budget=800)["promptPacket"]
-
-# Drop-in LangGraph StateGraph nodes
-load_memory, save_memory = create_langgraph_nodes(client, token_budget=800)
-
-# Drop-in CrewAI MCPServerAdapter params
-server_params = crewai_mcp_server_params("http://localhost:3000", "proj_checkout_ledger", "dev@company.com")
-```
-
-### Quick Agent Config Reference
-
-| Agent / Framework | Command |
-| :--- | :--- |
-| **Hermes** (`~/.hermes/config.yaml`) | `node scripts/anchorgraph-cli.mjs connect hermes` |
-| **OpenClaw** (`mcporter` / `openclaw.json`) | `node scripts/anchorgraph-cli.mjs connect openclaw` |
-| **Claude Code** (`claude mcp add` + hooks) | `node scripts/anchorgraph-cli.mjs connect claude-code` |
-| **OpenCode** (`opencode.json`) | `node scripts/anchorgraph-cli.mjs connect opencode` |
-| **Muse AI / Muse Code** (`.muse/mcp.json`) | `node scripts/anchorgraph-cli.mjs connect muse` |
-| **Grok** (xAI Remote MCP Tool) | `node scripts/anchorgraph-cli.mjs connect grok` |
-| **Pi** (`~/.pi/agent/extensions/anchorgraph.ts`) | `node scripts/anchorgraph-cli.mjs connect pi` |
-| **ChatGPT** (Remote MCP / Responses API) | `node scripts/anchorgraph-cli.mjs connect chatgpt` |
-| **LangGraph** (`StateGraph` memory nodes) | `node scripts/anchorgraph-cli.mjs connect langgraph` |
-| **CrewAI** (`MCPServerAdapter`) | `node scripts/anchorgraph-cli.mjs connect crewai` |
-| **Google Antigravity / Cursor / Kilo Code / Codex / Windsurf / Cline / Zed / T3 Code / Replit / Bolt / Lovable / Custom Harness** | `node scripts/anchorgraph-cli.mjs connect <agent>` |
+> **Healthcare & Defense — Design Concepts Only (Not Production-Ready):**
+> Healthcare (HIPAA / PHI) and Defense (FedRAMP / CMMC / ITAR) are **not** offered as launchable production workspaces. Running AnchorGraph in regulated environments requires independent security controls outside this repository, including FIPS-validated encryption at rest, KMS-managed keys, BAA/ATO authorization, enterprise OIDC/SSO, SIEM log forwarding, and formal compliance certification.
 
 ---
-
-## Roadmap: AnchorGraph Cloud
-
-AnchorGraph is open-source to self-host under **AGPL-3.0**. A managed monthly **AnchorGraph Cloud** tier is planned with multi-region hosted graph storage, SSO/SAML identity enforcement, org-wide token savings analytics, and 100% compatible JSON snapshot migration.
 
 ## License
 
-AGPL-3.0 — see [LICENSE](./LICENSE).
+AnchorGraph uses a clean server/SDK license split:
+
+- **AnchorGraph Server & Web UI:** Licensed under the **[GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE)**. Self-hosting for your team is free; if you modify and operate the server as a network service, you must publish your server modifications under AGPL-3.0.
+- **TypeScript & Python Client SDKs (`/sdks/typescript`, `/sdks/python`):** Licensed under the **[MIT License](./sdks/typescript/LICENSE)** so proprietary and commercial applications can call an AnchorGraph server without copyleft obligations on client code.
+- **AnchorGraph Cloud (Planned Commercial):** A managed hosted offering with commercial licensing and SLAs is planned for the future.

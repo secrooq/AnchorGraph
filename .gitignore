@@ -10,3 +10,7 @@ data/
 *.db
 *.db-wal
 *.db-shm
+__pycache__/
+*.pyc
+public/assets/aistudio/
+

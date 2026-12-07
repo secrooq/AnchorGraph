@@ -1,11 +1,11 @@
 {
   "name": "@anchorgraph/sdk",
   "version": "1.0.0",
-  "description": "Zero-dependency TypeScript/JavaScript SDK for AnchorGraph permanent graph memory, token optimization, and MCP workflows.",
+  "description": "Zero-dependency MIT-licensed TypeScript SDK for AnchorGraph versioned graph memory and MCP servers.",
   "type": "module",
   "main": "./index.ts",
   "types": "./index.ts",
-  "license": "AGPL-3.0",
+  "license": "MIT",
   "repository": {
     "type": "git",
     "url": "https://github.com/secrooq/AnchorGraph.git",

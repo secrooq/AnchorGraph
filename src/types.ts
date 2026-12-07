@@ -20,6 +20,10 @@ export type InteractionKind = 'command' | 'agent_result' | 'decision' | 'error';
 
 export type MemoryStatus = 'current' | 'superseded' | 'deprecated';
 
+export type FileSyncStatus = 'synced' | 'stale' | 'untracked' | 'missing';
+
+export type UserRole = 'user' | 'admin';
+
 export type IndustryDomain =
   | 'engineering'
   | 'healthcare'
@@ -50,6 +54,9 @@ export interface GraphNode {
   summary: string;
   details: string;
   filePath: string | null;
+  fileHash: string | null;
+  lastSyncedAt: string | null;
+  fileSyncStatus: FileSyncStatus;
   agentSource: string;
   userId: string;
   appId: string;
@@ -85,6 +92,7 @@ export interface InteractionRecord {
   summary: string;
   extractedNodeIds: string[];
   supersededNodeIds: string[];
+  extractionTokensUsed: number;
   createdAt: string;
 }
 
@@ -102,13 +110,60 @@ export interface McpAuditLog {
   createdAt: string;
 }
 
+export type AuditAction =
+  | 'SUPERSEDE'
+  | 'RESTORE'
+  | 'CROSS_SCOPE_READ'
+  | 'HARD_DELETE_IDENTITY'
+  | 'RETENTION_PURGE'
+  | 'TOKEN_CREATED'
+  | 'TOKEN_REVOKED';
+
+export interface AuditEvent {
+  id: string;
+  projectId: string;
+  actorUserId: string;
+  action: AuditAction;
+  targetNodeId: string | null;
+  targetUserId: string | null;
+  oldValue: string;
+  newValue: string;
+  reason: string;
+  createdAt: string;
+}
+
+export interface ApiTokenSummary {
+  id: string;
+  label: string;
+  userId: string;
+  role: UserRole;
+  tokenPrefix: string;
+  createdBy: string;
+  createdAt: string;
+  lastUsedAt: string | null;
+  revokedAt: string | null;
+}
+
+export interface AuthSessionState {
+  authenticated: boolean;
+  setupRequired: boolean;
+  userId: string | null;
+  role: UserRole | null;
+  authSource: 'session' | 'api_token' | 'env_token' | 'none';
+  envPasswordConfigured: boolean;
+}
+
 export interface SavingsSummary {
   totalCalls: number;
   totalFullTokens: number;
   totalAssembledTokens: number;
   totalTokensSaved: number;
+  totalExtractionTokensSpent: number;
+  netTokensSaved: number;
   avgReductionPercent: number;
   currentHistoryTokens: number;
+  tokenizer: string;
+  retrievalMethod: string;
 }
 
 export interface IndustryTemplateSummary {
@@ -119,6 +174,8 @@ export interface IndustryTemplateSummary {
   tagline: string;
   isolationExample: string;
   freshnessExample: string;
+  availability: 'available' | 'design_only';
+  complianceNote?: string;
 }
 
 export interface ProjectGraphPayload {
@@ -127,12 +184,18 @@ export interface ProjectGraphPayload {
   edges: GraphEdge[];
   interactions: InteractionRecord[];
   mcpLogs: McpAuditLog[];
+  auditEvents: AuditEvent[];
   identities: {
     users: string[];
     agents: string[];
     sessions: string[];
   };
   savingsSummary: SavingsSummary;
+  effectiveScope: {
+    userId: string;
+    role: UserRole;
+    crossScopeAuditActive: boolean;
+  };
 }
 
 export interface AssembledMemoryItem {
@@ -140,6 +203,14 @@ export interface AssembledMemoryItem {
   score: number;
   tokens: number;
   reasons: string[];
+}
+
+export interface ExcludedMemoryItem {
+  nodeId: string;
+  label: string;
+  userId: string;
+  status: MemoryStatus;
+  reason: 'superseded' | 'other_user' | 'over_budget';
 }
 
 export interface ContextAssemblyPayload {
@@ -160,15 +231,54 @@ export interface ContextAssemblyPayload {
     excludedSupersededCount: number;
     excludedOtherUserCount: number;
     excludedOverBudgetCount: number;
-    retrievalEngine?: string;
-    latencyMs?: number;
+    retrievalEngine: string;
+    tokenizer: string;
+    latencyMs: number;
   };
   items: AssembledMemoryItem[];
+  excludedItems: ExcludedMemoryItem[];
   edges: GraphEdge[];
   recentInteractions: InteractionRecord[];
   promptPacket: string;
   answer: string | null;
+  citedNodeIds?: string[];
   aiError?: string | null;
+}
+
+export interface ExtractionPreviewNode {
+  tempId: string;
+  type: NodeType;
+  label: string;
+  summary: string;
+  details: string;
+  filePath: string | null;
+  suggestedPinned: boolean;
+}
+
+export interface ExtractionPreviewEdge {
+  sourceRef: string;
+  targetRef: string;
+  relation: EdgeRelation;
+  rationale: string;
+}
+
+export interface ExtractionPreviewSupersede {
+  oldNodeId: string;
+  oldNodeLabel: string;
+  oldNodeSummary: string;
+  replacementRef: string;
+  reason: string;
+}
+
+export interface ExtractionPreviewPayload {
+  summary: string;
+  matchedExistingNodeIds: string[];
+  newNodes: ExtractionPreviewNode[];
+  edges: ExtractionPreviewEdge[];
+  supersedes: ExtractionPreviewSupersede[];
+  extractionTokensUsed: number;
+  tokenizer: string;
+  providerLabel: string;
 }
 
 export interface OnboardingBriefPayload {
@@ -182,6 +292,7 @@ export interface OnboardingBriefPayload {
   nodeCount: number;
   pinnedCount: number;
   estimatedTokens: number;
+  tokenizer: string;
 }
 
 export type LlmProviderId =
@@ -208,4 +319,3 @@ export interface LlmProviderStatus {
     defaultModel: string;
   }>;
 }
-

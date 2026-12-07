@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import {
   assembleScopedContext,
+  checkFileNodeSync,
   createEdge,
   createInteraction,
   createNode,
@@ -17,23 +18,41 @@ import {
   exportProjectSnapshot,
   getDefaultProject,
   getProject,
+  getProjectAuditEvents,
   getProjectEdges,
   getProjectIdentities,
   getProjectInteractions,
   getProjectMcpLogs,
   getProjectNodes,
   getProjectSavingsSummary,
+  hardDeleteIdentityData,
   listProjects,
   normalizeDomain,
   normalizeInteractionKind,
   normalizeNodeType,
   normalizeRelation,
   normalizeStatus,
+  purgeExpiredMemories,
+  recordAuditEvent,
   recordMcpLog,
+  RETRIEVAL_ENGINE_NAME,
   SHARED_USER_SCOPE,
   supersedeNode,
+  TOKENIZER_NAME,
   updateNode,
 } from './server/db.ts';
+import {
+  authenticateRequest,
+  claimInitialAdmin,
+  createScopedApiToken,
+  getAuthSessionState,
+  issueSessionToken,
+  listApiTokens,
+  revokeApiToken,
+  verifyAdminPassword,
+  verifyApiToken,
+  type VerifiedIdentity,
+} from './server/auth.ts';
 import { listIndustryTemplateSummaries } from './server/industryTemplates.ts';
 import {
   answerFromAssembledContext,
@@ -48,36 +67,148 @@ import type {
   InteractionKind,
   MemoryStatus,
   NodeType,
+  UserRole,
 } from './src/types.ts';
+
+interface AuthedRequest extends Request {
+  auth?: VerifiedIdentity;
+}
 
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 
-function isAuthorizedMcp(req: Request): boolean {
-  const configuredToken = (process.env.MCP_API_TOKEN || '').trim();
-  if (!configuredToken) return true;
-  const origin = req.headers.origin;
-  const host = req.headers['x-forwarded-host'] || req.headers.host;
-  if (origin && host) {
-    try {
-      const originHost = new URL(origin).host;
-      if (originHost === String(host)) return true;
-    } catch {
-      // fall through to bearer check
-    }
+function requireAuth(req: AuthedRequest, res: Response, next: NextFunction): void {
+  const identity = authenticateRequest(req);
+  if (!identity) {
+    res.status(401).json({
+      error: 'Authentication required. Sign in or provide an Authorization: Bearer token.',
+    });
+    return;
   }
-  const auth = req.headers.authorization || '';
-  const expected = `Bearer ${configuredToken}`;
-  const aBuf = Buffer.from(auth);
-  const bBuf = Buffer.from(expected);
-  if (aBuf.length !== bBuf.length) return false;
-  return crypto.timingSafeEqual(aBuf, bBuf);
+  req.auth = identity;
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction): void {
+  if (!req.auth || req.auth.role !== 'admin') {
+    res.status(403).json({ error: 'Administrator privileges required for this action.' });
+    return;
+  }
+  next();
+}
+
+function getAuditReason(req: Request): string {
+  const headerVal = typeof req.headers['x-audit-reason'] === 'string' ? req.headers['x-audit-reason'] : '';
+  const bodyVal = typeof req.body?.auditReason === 'string' ? req.body.auditReason : '';
+  const queryVal = typeof req.query.auditReason === 'string' ? req.query.auditReason : '';
+  return (bodyVal || headerVal || queryVal).trim().slice(0, 240);
+}
+
+function resolveAuthorizedReadScope(params: {
+  auth: VerifiedIdentity;
+  requestedUser?: string;
+  projectId: string;
+  auditReason: string;
+  contextDescription: string;
+}):
+  | { ok: true; effectiveUserId: string; crossScope: boolean }
+  | { ok: false; status: number; error: string } {
+  const reqUser = (params.requestedUser || '').trim();
+
+  // Normal users are ALWAYS restricted to their token's bound identity (+ optional org-shared)
+  if (params.auth.role !== 'admin') {
+    if (reqUser && reqUser !== params.auth.userId) {
+      return {
+        ok: false,
+        status: 403,
+        error: `Forbidden: Bearer token is scoped to ${params.auth.userId} and cannot read scope "${reqUser}".`,
+      };
+    }
+    return { ok: true, effectiveUserId: params.auth.userId, crossScope: false };
+  }
+
+  // Admins default to their own scope unless they explicitly request cross-scope with an audit reason
+  if (!reqUser || reqUser === params.auth.userId) {
+    return { ok: true, effectiveUserId: params.auth.userId, crossScope: false };
+  }
+
+  if (params.auditReason.length < 5) {
+    return {
+      ok: false,
+      status: 400,
+      error:
+        'Admin cross-scope reads require an explicit auditReason (minimum 5 characters) to be logged in audit_events.',
+    };
+  }
+
+  recordAuditEvent({
+    projectId: params.projectId,
+    actorUserId: params.auth.userId,
+    action: 'CROSS_SCOPE_READ',
+    targetUserId: reqUser,
+    newValue: params.contextDescription,
+    reason: params.auditReason,
+  });
+
+  return { ok: true, effectiveUserId: reqUser, crossScope: true };
+}
+
+function resolveAuthorizedWriteUser(auth: VerifiedIdentity, requestedUser?: string): {
+  ok: true;
+  userId: string;
+} | {
+  ok: false;
+  status: number;
+  error: string;
+} {
+  const reqUser = (requestedUser || '').trim();
+  if (!reqUser) return { ok: true, userId: auth.userId };
+  if (auth.role === 'admin') return { ok: true, userId: reqUser.slice(0, 80) };
+  if (reqUser === auth.userId || reqUser === SHARED_USER_SCOPE) {
+    return { ok: true, userId: reqUser };
+  }
+  return {
+    ok: false,
+    status: 403,
+    error: `Forbidden: Bearer token is scoped to ${auth.userId} and cannot write as "${reqUser}".`,
+  };
+}
+
+function canAccessNode(auth: VerifiedIdentity, node: GraphNode): boolean {
+  if (auth.role === 'admin') return true;
+  return node.userId === auth.userId || node.userId === SHARED_USER_SCOPE;
+}
+
+function getSafePublicBaseUrl(req: Request): string {
+  const configured = (process.env.APP_URL || '').trim();
+  if (
+    configured &&
+    configured !== 'MY_APP_URL' &&
+    !configured.includes('ais-dev-') &&
+    !configured.includes('ais-pre-')
+  ) {
+    return configured.replace(/\/$/, '');
+  }
+  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000')
+    .split(',')[0]
+    .trim();
+  if (
+    rawHost.includes('ais-dev-') ||
+    rawHost.includes('ais-pre-') ||
+    rawHost.includes('.run.app')
+  ) {
+    return 'http://localhost:3000';
+  }
+  const safeHost = /^[a-zA-Z0-9._:-]+$/.test(rawHost) ? rawHost : 'localhost:3000';
+  const proto = safeHost.startsWith('localhost') || safeHost.startsWith('127.0.0.1') ? 'http' : 'https';
+  return `${proto}://${safeHost}`;
 }
 
 async function ingestInteractionWithGraph(params: {
   projectId: string;
   agentName: string;
   userId: string;
+  actorUserId: string;
   appId: string;
   sessionId: string;
   kind: InteractionKind;
@@ -85,8 +216,11 @@ async function ingestInteractionWithGraph(params: {
   rawOutput: string;
   skipAi?: boolean;
 }) {
-  const existingNodes = getProjectNodes(params.projectId);
-  const existingIdSet = new Set(existingNodes.map((n) => n.id));
+  const allNodes = getProjectNodes(params.projectId);
+  const visibleNodes = allNodes.filter(
+    (n) => n.userId === params.userId || n.userId === SHARED_USER_SCOPE
+  );
+  const existingIdSet = new Set(visibleNodes.map((n) => n.id));
 
   let summary = '';
   const createdNodes: GraphNode[] = [];
@@ -94,6 +228,7 @@ async function ingestInteractionWithGraph(params: {
   const supersededNodeIds: string[] = [];
   const touchedNodeIds = new Set<string>();
   let aiWarning: string | null = null;
+  let extractionTokensUsed = 0;
 
   if (!params.skipAi) {
     const extracted = await extractInteractionGraph(
@@ -105,10 +240,12 @@ async function ingestInteractionWithGraph(params: {
         commandOrPrompt: params.commandOrPrompt,
         rawOutput: params.rawOutput,
       },
-      existingNodes
+      visibleNodes
     );
 
     summary = extracted.summary;
+    extractionTokensUsed = extracted.extractionTokensUsed;
+
     for (const existingId of extracted.matchedExistingNodeIds) {
       if (existingIdSet.has(existingId)) {
         touchedNodeIds.add(existingId);
@@ -117,6 +254,7 @@ async function ingestInteractionWithGraph(params: {
 
     const tempIdToRealId = new Map<string, string>();
     for (const candidate of extracted.newNodes) {
+      // Never allow automated unattended extraction to auto-pin invariants without human approval
       const created = createNode({
         projectId: params.projectId,
         type: normalizeNodeType(candidate.type),
@@ -128,7 +266,7 @@ async function ingestInteractionWithGraph(params: {
         userId: params.userId,
         appId: params.appId,
         sessionId: params.sessionId,
-        pinned: candidate.pinned,
+        pinned: false,
       });
       tempIdToRealId.set(candidate.tempId, created.id);
       createdNodes.push(created);
@@ -156,7 +294,6 @@ async function ingestInteractionWithGraph(params: {
       }
     }
 
-    // Automatically mark contradicted / outdated facts as superseded
     for (const sup of extracted.supersedes) {
       const newId = resolveRef(sup.replacementRef);
       if (existingIdSet.has(sup.oldNodeId) && newId && sup.oldNodeId !== newId) {
@@ -165,6 +302,7 @@ async function ingestInteractionWithGraph(params: {
           oldNodeId: sup.oldNodeId,
           newNodeId: newId,
           reason: sup.reason,
+          actorUserId: params.actorUserId,
         });
         if (updated) {
           supersededNodeIds.push(updated.id);
@@ -188,6 +326,7 @@ async function ingestInteractionWithGraph(params: {
     summary,
     extractedNodeIds: Array.from(touchedNodeIds),
     supersededNodeIds,
+    extractionTokensUsed,
   });
 
   return {
@@ -195,19 +334,22 @@ async function ingestInteractionWithGraph(params: {
     createdNodes,
     createdEdges,
     supersededNodeIds,
+    extractionTokensUsed,
     aiWarning,
   };
 }
 
 // ============================================================================
-// REST API Routes
+// Public Health, Discovery & Authentication Endpoints
 // ============================================================================
 
 app.get('/api/health', (_req: Request, res: Response) => {
   const llm = getActiveProviderStatus();
   res.json({
     ok: true,
-    mcpTokenRequired: Boolean((process.env.MCP_API_TOKEN || '').trim()),
+    authEnforced: true,
+    tokenizer: TOKENIZER_NAME,
+    retrievalEngine: RETRIEVAL_ENGINE_NAME,
     llmConfigured: llm.configured,
     llmProvider: llm.activeProvider,
     llmModel: llm.activeModel,
@@ -222,39 +364,197 @@ app.get('/api/templates', (_req: Request, res: Response) => {
   res.json({ templates: listIndustryTemplateSummaries() });
 });
 
-app.get('/api/projects', (_req: Request, res: Response) => {
+app.get('/api/auth/status', (req: Request, res: Response) => {
+  res.json(getAuthSessionState(req));
+});
+
+app.post('/api/auth/setup', (req: Request, res: Response) => {
+  const userId = typeof req.body?.userId === 'string' ? req.body.userId : '';
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const claimed = claimInitialAdmin({ userId, password });
+  if (!claimed.ok) {
+    res.status(claimed.status).json({ error: claimed.error });
+    return;
+  }
+  const token = issueSessionToken(claimed.userId, 'admin');
+  res.status(201).json({
+    token,
+    session: {
+      authenticated: true,
+      setupRequired: false,
+      userId: claimed.userId,
+      role: 'admin',
+      authSource: 'session',
+      envPasswordConfigured: false,
+    },
+  });
+});
+
+app.post('/api/auth/login', (req: Request, res: Response) => {
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const apiToken = typeof req.body?.apiToken === 'string' ? req.body.apiToken.trim() : '';
+
+  if (apiToken) {
+    const verified = verifyApiToken(apiToken);
+    if (!verified) {
+      res.status(401).json({ error: 'Invalid or revoked API token.' });
+      return;
+    }
+    res.json({
+      token: apiToken,
+      session: {
+        authenticated: true,
+        setupRequired: false,
+        userId: verified.userId,
+        role: verified.role,
+        authSource: verified.authSource,
+        envPasswordConfigured: Boolean((process.env.ANCHORGRAPH_ADMIN_PASSWORD || '').trim()),
+      },
+    });
+    return;
+  }
+
+  if (!password) {
+    res.status(400).json({ error: 'Provide either admin password or a personal API token.' });
+    return;
+  }
+
+  const verified = verifyAdminPassword(password);
+  if (!verified.valid) {
+    res.status(401).json({ error: 'Invalid admin password.' });
+    return;
+  }
+
+  const token = issueSessionToken(verified.userId, 'admin');
+  res.json({
+    token,
+    session: {
+      authenticated: true,
+      setupRequired: false,
+      userId: verified.userId,
+      role: 'admin',
+      authSource: 'session',
+      envPasswordConfigured: Boolean((process.env.ANCHORGRAPH_ADMIN_PASSWORD || '').trim()),
+    },
+  });
+});
+
+app.post('/api/auth/logout', (_req: Request, res: Response) => {
+  res.json({ ok: true });
+});
+
+// ============================================================================
+// Scoped API Token Management (Admin Only)
+// ============================================================================
+
+app.get('/api/tokens', requireAuth, requireAdmin, (_req: AuthedRequest, res: Response) => {
+  res.json({ tokens: listApiTokens() });
+});
+
+app.post('/api/tokens', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
+  const label = typeof req.body?.label === 'string' ? req.body.label.trim() : '';
+  const userId = typeof req.body?.userId === 'string' ? req.body.userId.trim() : '';
+  const role: UserRole = req.body?.role === 'admin' ? 'admin' : 'user';
+  const projectId =
+    typeof req.body?.projectId === 'string' && req.body.projectId.trim()
+      ? req.body.projectId.trim()
+      : getDefaultProject().id;
+
+  if (!userId || userId.length < 2 || !/^[a-zA-Z0-9._:@+-]+$/.test(userId)) {
+    res.status(400).json({ error: 'Provide a valid userId to bind this token to (e.g. dev@company.com).' });
+    return;
+  }
+
+  const created = createScopedApiToken({
+    label: label || `${userId} (${role})`,
+    userId,
+    role,
+    createdBy: req.auth!.userId,
+  });
+
+  recordAuditEvent({
+    projectId,
+    actorUserId: req.auth!.userId,
+    action: 'TOKEN_CREATED',
+    targetUserId: userId,
+    newValue: `${created.summary.tokenPrefix}... (role=${role}, label=${created.summary.label})`,
+    reason: 'Issued scoped Bearer API token',
+  });
+
+  res.status(201).json(created);
+});
+
+app.delete('/api/tokens/:tokenId', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
+  const tokenId = String(req.params.tokenId);
+  const projectId =
+    typeof req.query.projectId === 'string' && req.query.projectId.trim()
+      ? req.query.projectId.trim()
+      : getDefaultProject().id;
+
+  const revoked = revokeApiToken(tokenId);
+  if (!revoked) {
+    res.status(404).json({ error: 'Token not found.' });
+    return;
+  }
+
+  recordAuditEvent({
+    projectId,
+    actorUserId: req.auth!.userId,
+    action: 'TOKEN_REVOKED',
+    targetUserId: revoked.userId,
+    oldValue: `${revoked.tokenPrefix}... (${revoked.label})`,
+    newValue: 'revoked',
+    reason: 'Admin revoked Bearer API token',
+  });
+
+  res.json({ token: revoked });
+});
+
+// ============================================================================
+// Authenticated Project & Graph REST API
+// ============================================================================
+
+app.get('/api/projects', requireAuth, (_req: AuthedRequest, res: Response) => {
   res.json({ projects: listProjects() });
 });
 
-app.post('/api/projects', (req: Request, res: Response) => {
+app.post('/api/projects', requireAuth, (req: AuthedRequest, res: Response) => {
   const { name, repoSlug, domain, description } = req.body ?? {};
   if (typeof name !== 'string' || name.trim().length < 2) {
     res.status(400).json({ error: 'Project name must be at least 2 characters.' });
     return;
   }
+  const normalizedDomain = normalizeDomain(typeof domain === 'string' ? domain : 'engineering');
   const project = createProject({
     name: name.trim().slice(0, 100),
     repoSlug:
       typeof repoSlug === 'string' && repoSlug.trim().length > 0
         ? repoSlug.trim().slice(0, 120)
         : name.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-'),
-    domain: normalizeDomain(typeof domain === 'string' ? domain : 'engineering'),
+    domain: normalizedDomain,
     description: typeof description === 'string' ? description.trim().slice(0, 400) : '',
   });
   res.status(201).json({ project });
 });
 
-app.post('/api/projects/from-template', (req: Request, res: Response) => {
+app.post('/api/projects/from-template', requireAuth, (req: AuthedRequest, res: Response) => {
   const domain = typeof req.body?.domain === 'string' ? req.body.domain.trim() : '';
+  if (domain === 'healthcare' || domain === 'defense') {
+    res.status(400).json({
+      error:
+        'Healthcare and Defense templates are architectural design concepts only. They are disabled from production launch until independent compliance controls (HIPAA BAA / FedRAMP / IL4-IL6) are implemented.',
+    });
+    return;
+  }
   const project = createProjectFromTemplate(domain);
   if (!project) {
-    res.status(400).json({ error: 'Unknown industry template domain.' });
+    res.status(400).json({ error: 'Unknown or non-launchable template domain.' });
     return;
   }
   res.status(201).json({ project });
 });
 
-app.delete('/api/projects/:projectId', (req: Request, res: Response) => {
+app.delete('/api/projects/:projectId', requireAuth, requireAdmin, (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const all = listProjects();
   if (all.length <= 1) {
@@ -269,34 +569,113 @@ app.delete('/api/projects/:projectId', (req: Request, res: Response) => {
   res.json({ deleted: true });
 });
 
-app.get('/api/projects/:projectId/graph', (req: Request, res: Response) => {
+app.get('/api/projects/:projectId/graph', requireAuth, (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const project = getProject(projectId);
   if (!project) {
     res.status(404).json({ error: 'Project not found.' });
     return;
   }
+
+  const auth = req.auth!;
+  const requestedScope = typeof req.query.scopeUser === 'string' ? req.query.scopeUser.trim() : '';
+  const includeShared = req.query.includeShared !== 'false';
+  const shouldLogAudit = req.query.logAudit === '1';
+
+  let effectiveScope = auth.userId;
+  if (requestedScope && requestedScope !== auth.userId) {
+    const scopeCheck = resolveAuthorizedReadScope({
+      auth,
+      requestedUser: requestedScope,
+      projectId,
+      auditReason: getAuditReason(req),
+      contextDescription: `Graph workspace read (${requestedScope})`,
+    });
+    if (!scopeCheck.ok) {
+      res.status(scopeCheck.status).json({ error: scopeCheck.error });
+      return;
+    }
+    effectiveScope = scopeCheck.effectiveUserId;
+    // Note: resolveAuthorizedReadScope already logged CROSS_SCOPE_READ.
+    void shouldLogAudit;
+  }
+
+  const allNodes = getProjectNodes(projectId);
+  const visibleNodes = allNodes.filter((n) => {
+    if (effectiveScope === 'all' && auth.role === 'admin') return true;
+    return n.userId === effectiveScope || (includeShared && n.userId === SHARED_USER_SCOPE);
+  });
+  const visibleNodeIds = new Set(visibleNodes.map((n) => n.id));
+
+  const visibleEdges = getProjectEdges(projectId).filter(
+    (e) => visibleNodeIds.has(e.sourceId) && visibleNodeIds.has(e.targetId)
+  );
+
+  const visibleInteractions = getProjectInteractions(projectId, 100).filter((i) => {
+    if (effectiveScope === 'all' && auth.role === 'admin') return true;
+    return i.userId === effectiveScope || (includeShared && i.userId === SHARED_USER_SCOPE);
+  });
+
+  const visibleMcpLogs = getProjectMcpLogs(projectId, 60).filter((l) => {
+    if (effectiveScope === 'all' && auth.role === 'admin') return true;
+    return l.userId === effectiveScope || l.userId === SHARED_USER_SCOPE;
+  });
+
+  const identities =
+    auth.role === 'admin'
+      ? getProjectIdentities(projectId)
+      : Array.from(new Set([auth.userId, SHARED_USER_SCOPE]));
+
+  const auditEvents =
+    auth.role === 'admin'
+      ? getProjectAuditEvents(projectId, 100)
+      : getProjectAuditEvents(projectId, 100).filter(
+          (e) => e.actorUserId === auth.userId || e.targetUserId === auth.userId
+        );
+
   res.json({
     project,
-    nodes: getProjectNodes(projectId),
-    edges: getProjectEdges(projectId),
-    interactions: getProjectInteractions(projectId, 100),
-    mcpLogs: getProjectMcpLogs(projectId, 60),
-    identities: getProjectIdentities(projectId),
+    activeScope: effectiveScope,
+    nodes: visibleNodes,
+    edges: visibleEdges,
+    interactions: visibleInteractions,
+    mcpLogs: visibleMcpLogs,
+    identities,
     savingsSummary: getProjectSavingsSummary(projectId),
+    auditEvents,
   });
 });
 
-app.get('/api/projects/:projectId/export', (req: Request, res: Response) => {
-  const snapshot = exportProjectSnapshot(String(req.params.projectId));
+app.get('/api/projects/:projectId/export', requireAuth, (req: AuthedRequest, res: Response) => {
+  const projectId = String(req.params.projectId);
+  const snapshot = exportProjectSnapshot(projectId);
   if (!snapshot) {
     res.status(404).json({ error: 'Project not found.' });
     return;
   }
+
+  const auth = req.auth!;
+  if (auth.role !== 'admin') {
+    const allowedNodes = snapshot.nodes.filter(
+      (n) => n.userId === auth.userId || n.userId === SHARED_USER_SCOPE
+    );
+    const allowedIds = new Set(allowedNodes.map((n) => n.id));
+    res.json({
+      ...snapshot,
+      scopedTo: auth.userId,
+      nodes: allowedNodes,
+      edges: snapshot.edges.filter((e) => allowedIds.has(e.sourceId) && allowedIds.has(e.targetId)),
+      interactions: snapshot.interactions.filter(
+        (i) => i.userId === auth.userId || i.userId === SHARED_USER_SCOPE
+      ),
+    });
+    return;
+  }
+
   res.json(snapshot);
 });
 
-app.post('/api/projects/:projectId/nodes', (req: Request, res: Response) => {
+app.post('/api/projects/:projectId/nodes', requireAuth, (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const project = getProject(projectId);
   if (!project) {
@@ -309,6 +688,16 @@ app.post('/api/projects/:projectId/nodes', (req: Request, res: Response) => {
     res.status(400).json({ error: 'Node label is required.' });
     return;
   }
+
+  const writeCheck = resolveAuthorizedWriteUser(
+    req.auth!,
+    typeof userId === 'string' ? userId : undefined
+  );
+  if (!writeCheck.ok) {
+    res.status(writeCheck.status).json({ error: writeCheck.error });
+    return;
+  }
+
   const node = createNode({
     projectId,
     type: normalizeNodeType(String(type || 'architecture')) as NodeType,
@@ -317,7 +706,7 @@ app.post('/api/projects/:projectId/nodes', (req: Request, res: Response) => {
     details: typeof details === 'string' ? details : '',
     filePath: typeof filePath === 'string' && filePath.trim() ? filePath : null,
     agentSource: typeof agentSource === 'string' && agentSource.trim() ? agentSource : 'Manual Entry',
-    userId: typeof userId === 'string' && userId.trim() ? userId.trim() : SHARED_USER_SCOPE,
+    userId: writeCheck.userId,
     appId: typeof appId === 'string' && appId.trim() ? appId.trim() : project.repoSlug,
     sessionId: typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : 'sess_manual',
     pinned: Boolean(pinned),
@@ -325,23 +714,44 @@ app.post('/api/projects/:projectId/nodes', (req: Request, res: Response) => {
   res.status(201).json({ node });
 });
 
-app.patch('/api/projects/:projectId/nodes/:nodeId', (req: Request, res: Response) => {
+app.patch('/api/projects/:projectId/nodes/:nodeId', requireAuth, (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const nodeId = String(req.params.nodeId);
+  const existing = getProjectNodes(projectId).find((n) => n.id === nodeId);
+  if (!existing) {
+    res.status(404).json({ error: 'Node not found.' });
+    return;
+  }
+  if (!canAccessNode(req.auth!, existing)) {
+    res.status(403).json({ error: 'Forbidden: You cannot modify another user’s private memory node.' });
+    return;
+  }
+
   const { label, summary, details, filePath, userId, status, supersededBy, pinned, type } =
     req.body ?? {};
+
+  let nextUserId: string | undefined;
+  if (typeof userId === 'string') {
+    const writeCheck = resolveAuthorizedWriteUser(req.auth!, userId);
+    if (!writeCheck.ok) {
+      res.status(writeCheck.status).json({ error: writeCheck.error });
+      return;
+    }
+    nextUserId = writeCheck.userId;
+  }
+
   const updated = updateNode(projectId, nodeId, {
     label: typeof label === 'string' ? label : undefined,
     summary: typeof summary === 'string' ? summary : undefined,
     details: typeof details === 'string' ? details : undefined,
     filePath: filePath === null || typeof filePath === 'string' ? filePath : undefined,
-    userId: typeof userId === 'string' ? userId : undefined,
+    userId: nextUserId,
     status: typeof status === 'string' ? (normalizeStatus(status) as MemoryStatus) : undefined,
     supersededBy:
       supersededBy === null || typeof supersededBy === 'string' ? supersededBy : undefined,
     pinned: typeof pinned === 'boolean' ? pinned : undefined,
     type: typeof type === 'string' ? normalizeNodeType(type) : undefined,
-  });
+  }, req.auth!.userId);
   if (!updated) {
     res.status(404).json({ error: 'Node not found.' });
     return;
@@ -349,7 +759,23 @@ app.patch('/api/projects/:projectId/nodes/:nodeId', (req: Request, res: Response
   res.json({ node: updated });
 });
 
-app.post('/api/projects/:projectId/nodes/:nodeId/supersede', (req: Request, res: Response) => {
+app.post('/api/projects/:projectId/nodes/:nodeId/check-sync', requireAuth, (req: AuthedRequest, res: Response) => {
+  const projectId = String(req.params.projectId);
+  const nodeId = String(req.params.nodeId);
+  const existing = getProjectNodes(projectId).find((n) => n.id === nodeId);
+  if (!existing) {
+    res.status(404).json({ error: 'Node not found.' });
+    return;
+  }
+  if (!canAccessNode(req.auth!, existing)) {
+    res.status(403).json({ error: 'Forbidden: Cannot inspect sync state of another user’s private node.' });
+    return;
+  }
+  const updated = checkFileNodeSync(projectId, nodeId);
+  res.json({ node: updated });
+});
+
+app.post('/api/projects/:projectId/nodes/:nodeId/supersede', requireAuth, (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const oldNodeId = String(req.params.nodeId);
   const { newNodeId, reason } = req.body ?? {};
@@ -357,21 +783,44 @@ app.post('/api/projects/:projectId/nodes/:nodeId/supersede', (req: Request, res:
     res.status(400).json({ error: 'newNodeId is required to supersede an existing memory.' });
     return;
   }
+  const allNodes = getProjectNodes(projectId);
+  const oldNode = allNodes.find((n) => n.id === oldNodeId);
+  const newNode = allNodes.find((n) => n.id === newNodeId.trim());
+  if (!oldNode || !newNode) {
+    res.status(404).json({ error: 'Unable to supersede node. Verify both nodes exist.' });
+    return;
+  }
+  if (!canAccessNode(req.auth!, oldNode) || !canAccessNode(req.auth!, newNode)) {
+    res.status(403).json({ error: 'Forbidden: Cannot supersede nodes outside your authorized scope.' });
+    return;
+  }
   const updated = supersedeNode({
     projectId,
     oldNodeId,
     newNodeId: newNodeId.trim(),
-    reason: typeof reason === 'string' ? reason.trim() : 'Marked superseded by user',
+    reason: typeof reason === 'string' && reason.trim() ? reason.trim() : 'Marked superseded by user',
+    actorUserId: req.auth!.userId,
   });
   if (!updated) {
-    res.status(400).json({ error: 'Unable to supersede node. Verify both nodes exist and differ.' });
+    res.status(400).json({ error: 'Unable to supersede node. Verify both nodes differ.' });
     return;
   }
   res.json({ node: updated });
 });
 
-app.delete('/api/projects/:projectId/nodes/:nodeId', (req: Request, res: Response) => {
-  const deleted = deleteNode(String(req.params.projectId), String(req.params.nodeId));
+app.delete('/api/projects/:projectId/nodes/:nodeId', requireAuth, (req: AuthedRequest, res: Response) => {
+  const projectId = String(req.params.projectId);
+  const nodeId = String(req.params.nodeId);
+  const existing = getProjectNodes(projectId).find((n) => n.id === nodeId);
+  if (!existing) {
+    res.status(404).json({ error: 'Node not found.' });
+    return;
+  }
+  if (!canAccessNode(req.auth!, existing)) {
+    res.status(403).json({ error: 'Forbidden: Cannot delete another user’s private memory node.' });
+    return;
+  }
+  const deleted = deleteNode(projectId, nodeId);
   if (!deleted) {
     res.status(404).json({ error: 'Node not found.' });
     return;
@@ -379,11 +828,18 @@ app.delete('/api/projects/:projectId/nodes/:nodeId', (req: Request, res: Respons
   res.json({ deleted: true });
 });
 
-app.post('/api/projects/:projectId/edges', (req: Request, res: Response) => {
+app.post('/api/projects/:projectId/edges', requireAuth, (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const { sourceId, targetId, relation, rationale } = req.body ?? {};
   if (typeof sourceId !== 'string' || typeof targetId !== 'string') {
     res.status(400).json({ error: 'sourceId and targetId are required.' });
+    return;
+  }
+  const allNodes = getProjectNodes(projectId);
+  const src = allNodes.find((n) => n.id === sourceId);
+  const tgt = allNodes.find((n) => n.id === targetId);
+  if (!src || !tgt || !canAccessNode(req.auth!, src) || !canAccessNode(req.auth!, tgt)) {
+    res.status(403).json({ error: 'Forbidden or missing nodes for edge creation.' });
     return;
   }
   const edge = createEdge({
@@ -400,7 +856,7 @@ app.post('/api/projects/:projectId/edges', (req: Request, res: Response) => {
   res.status(201).json({ edge });
 });
 
-app.delete('/api/projects/:projectId/edges/:edgeId', (req: Request, res: Response) => {
+app.delete('/api/projects/:projectId/edges/:edgeId', requireAuth, (req: AuthedRequest, res: Response) => {
   const deleted = deleteEdge(String(req.params.projectId), String(req.params.edgeId));
   if (!deleted) {
     res.status(404).json({ error: 'Edge not found.' });
@@ -409,7 +865,363 @@ app.delete('/api/projects/:projectId/edges/:edgeId', (req: Request, res: Respons
   res.json({ deleted: true });
 });
 
-app.post('/api/projects/:projectId/interactions', async (req: Request, res: Response) => {
+// ============================================================================
+// Governance: Hard Delete Identity (GDPR Erasure) & Retention Purge
+// ============================================================================
+
+app.delete(
+  '/api/projects/:projectId/identities/:userId',
+  requireAuth,
+  (req: AuthedRequest, res: Response) => {
+    const projectId = String(req.params.projectId);
+    const targetUserId = decodeURIComponent(String(req.params.userId)).trim();
+    const project = getProject(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    const auth = req.auth!;
+    if (auth.role !== 'admin' && auth.userId !== targetUserId) {
+      res.status(403).json({ error: 'Forbidden: Only admins or the identity owner may hard-delete an identity scope.' });
+      return;
+    }
+    if (targetUserId === SHARED_USER_SCOPE && auth.role !== 'admin') {
+      res.status(403).json({ error: 'Only an administrator can purge org-shared memories.' });
+      return;
+    }
+
+    const reason = getAuditReason(req) || 'User-requested identity erasure';
+    const result = hardDeleteIdentityData({
+      projectId,
+      targetUserId,
+      actorUserId: auth.userId,
+      reason,
+    });
+    res.json({ erased: true, targetUserId, ...result });
+  }
+);
+
+app.post(
+  '/api/projects/:projectId/retention/purge',
+  requireAuth,
+  requireAdmin,
+  (req: AuthedRequest, res: Response) => {
+    const projectId = String(req.params.projectId);
+    const project = getProject(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const olderThanDays = Number(req.body?.olderThanDays);
+    if (!Number.isFinite(olderThanDays) || olderThanDays < 1 || olderThanDays > 3650) {
+      res.status(400).json({ error: 'olderThanDays must be a number between 1 and 3650.' });
+      return;
+    }
+    const includeSupersededOnly = req.body?.includeSupersededOnly !== false;
+    const reason = getAuditReason(req) || `Scheduled retention purge (${olderThanDays} days)`;
+
+    const result = purgeExpiredMemories({
+      projectId,
+      olderThanDays,
+      includeSupersededOnly,
+      actorUserId: req.auth!.userId,
+      reason,
+    });
+    res.json({ purged: true, olderThanDays, includeSupersededOnly, ...result });
+  }
+);
+
+// ============================================================================
+// Diff-Before-Compile Interaction Review + Direct Ingest
+// ============================================================================
+
+app.post(
+  '/api/projects/:projectId/interactions/preview',
+  requireAuth,
+  async (req: AuthedRequest, res: Response) => {
+    const projectId = String(req.params.projectId);
+    const project = getProject(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+    const { agentName, userId, sessionId, kind, commandOrPrompt, rawOutput, skipAi } = req.body ?? {};
+    if (typeof commandOrPrompt !== 'string' || commandOrPrompt.trim().length < 2) {
+      res.status(400).json({ error: 'commandOrPrompt is required.' });
+      return;
+    }
+
+    const writeCheck = resolveAuthorizedWriteUser(
+      req.auth!,
+      typeof userId === 'string' ? userId : undefined
+    );
+    if (!writeCheck.ok) {
+      res.status(writeCheck.status).json({ error: writeCheck.error });
+      return;
+    }
+
+    const cleanAgent =
+      typeof agentName === 'string' && agentName.trim() ? agentName.trim() : 'Claude Code';
+    const cleanKind = normalizeInteractionKind(String(kind || 'agent_result'));
+    const cleanPrompt = commandOrPrompt.trim();
+    const cleanOutput = typeof rawOutput === 'string' ? rawOutput.trim() : '';
+
+    if (skipAi) {
+      const nodeType: NodeType =
+        cleanKind === 'command'
+          ? 'command'
+          : cleanKind === 'error'
+            ? 'bug'
+            : cleanKind === 'decision'
+              ? 'decision'
+              : 'agent_run';
+      res.json({
+        summary: cleanPrompt.slice(0, 220),
+        extractionTokensUsed: 0,
+        providerLabel: 'Deterministic (skipAi)',
+        matchedExistingNodeIds: [],
+        newNodes: [
+          {
+            tempId: 'tmp_1',
+            type: nodeType,
+            label: `${cleanAgent}: ${cleanPrompt.slice(0, 70)}`,
+            summary: (cleanOutput || cleanPrompt).slice(0, 320),
+            details: cleanOutput.slice(0, 2000),
+            filePath: null,
+            suggestedPinned: false,
+          },
+        ],
+        edges: [],
+        supersedes: [],
+      });
+      return;
+    }
+
+    const allNodes = getProjectNodes(projectId);
+    const visibleNodes = allNodes.filter(
+      (n) =>
+        req.auth!.role === 'admin' ||
+        n.userId === writeCheck.userId ||
+        n.userId === SHARED_USER_SCOPE
+    );
+    const nodeById = new Map(visibleNodes.map((n) => [n.id, n]));
+
+    try {
+      const extracted = await extractInteractionGraph(
+        {
+          agentName: cleanAgent,
+          userId: writeCheck.userId,
+          sessionId: typeof sessionId === 'string' && sessionId.trim() ? sessionId.trim() : 'sess_preview',
+          kind: cleanKind,
+          commandOrPrompt: cleanPrompt,
+          rawOutput: cleanOutput,
+        },
+        visibleNodes
+      );
+
+      res.json({
+        summary: extracted.summary,
+        extractionTokensUsed: extracted.extractionTokensUsed,
+        providerLabel: extracted.providerLabel,
+        matchedExistingNodeIds: extracted.matchedExistingNodeIds.filter((id) => nodeById.has(id)),
+        newNodes: extracted.newNodes.map((n) => ({
+          tempId: n.tempId,
+          type: normalizeNodeType(n.type),
+          label: n.label,
+          summary: n.summary,
+          details: n.details,
+          filePath: n.filePath,
+          suggestedPinned: Boolean(n.pinned),
+        })),
+        edges: extracted.edges.map((e) => ({
+          sourceRef: e.sourceRef,
+          targetRef: e.targetRef,
+          relation: normalizeRelation(e.relation),
+          rationale: e.rationale,
+        })),
+        supersedes: extracted.supersedes
+          .filter((s) => nodeById.has(s.oldNodeId))
+          .map((s) => {
+            const old = nodeById.get(s.oldNodeId)!;
+            return {
+              oldNodeId: s.oldNodeId,
+              oldNodeLabel: old.label,
+              oldNodeSummary: old.summary,
+              replacementRef: s.replacementRef,
+              reason: s.reason,
+            };
+          }),
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Failed to preview extraction with configured AI provider.';
+      res.status(502).json({ error: message });
+    }
+  }
+);
+
+app.post(
+  '/api/projects/:projectId/interactions/commit',
+  requireAuth,
+  (req: AuthedRequest, res: Response) => {
+    const projectId = String(req.params.projectId);
+    const project = getProject(projectId);
+    if (!project) {
+      res.status(404).json({ error: 'Project not found.' });
+      return;
+    }
+
+    const {
+      agentName,
+      userId,
+      appId,
+      sessionId,
+      kind,
+      commandOrPrompt,
+      rawOutput,
+      summary,
+      extractionTokensUsed = 0,
+      approvedNodes = [],
+      approvedEdges = [],
+      approvedSupersedes = [],
+      matchedExistingNodeIds = [],
+    } = req.body ?? {};
+
+    if (typeof commandOrPrompt !== 'string' || commandOrPrompt.trim().length < 2) {
+      res.status(400).json({ error: 'commandOrPrompt is required.' });
+      return;
+    }
+
+    const writeCheck = resolveAuthorizedWriteUser(
+      req.auth!,
+      typeof userId === 'string' ? userId : undefined
+    );
+    if (!writeCheck.ok) {
+      res.status(writeCheck.status).json({ error: writeCheck.error });
+      return;
+    }
+
+    const existingVisibleIds = new Set(
+      getProjectNodes(projectId)
+        .filter((n) => canAccessNode(req.auth!, n))
+        .map((n) => n.id)
+    );
+
+    const tempIdToRealId = new Map<string, string>();
+    const createdNodes: GraphNode[] = [];
+    const createdEdges: GraphEdge[] = [];
+    const supersededNodeIds: string[] = [];
+    const touchedNodeIds = new Set<string>();
+
+    if (Array.isArray(matchedExistingNodeIds)) {
+      for (const id of matchedExistingNodeIds) {
+        if (typeof id === 'string' && existingVisibleIds.has(id)) touchedNodeIds.add(id);
+      }
+    }
+
+    const cleanAgent =
+      typeof agentName === 'string' && agentName.trim() ? agentName.trim() : 'Claude Code';
+    const cleanApp = typeof appId === 'string' && appId.trim() ? appId.trim() : project.repoSlug;
+    const cleanSession =
+      typeof sessionId === 'string' && sessionId.trim()
+        ? sessionId.trim()
+        : `sess_${crypto.randomBytes(3).toString('hex')}`;
+
+    if (Array.isArray(approvedNodes)) {
+      for (const item of approvedNodes.slice(0, 12)) {
+        if (!item || typeof item.label !== 'string' || !item.label.trim()) continue;
+        const created = createNode({
+          projectId,
+          type: normalizeNodeType(String(item.type || 'decision')),
+          label: item.label.trim(),
+          summary: typeof item.summary === 'string' && item.summary.trim() ? item.summary.trim() : item.label.trim(),
+          details: typeof item.details === 'string' ? item.details : '',
+          filePath: typeof item.filePath === 'string' && item.filePath.trim() ? item.filePath.trim() : null,
+          agentSource: cleanAgent,
+          userId: writeCheck.userId,
+          appId: cleanApp,
+          sessionId: cleanSession,
+          pinned: Boolean(item.pinned),
+        });
+        if (typeof item.tempId === 'string' && item.tempId.trim()) {
+          tempIdToRealId.set(item.tempId.trim(), created.id);
+        }
+        createdNodes.push(created);
+        touchedNodeIds.add(created.id);
+      }
+    }
+
+    const resolveRef = (ref: string): string | null => {
+      if (tempIdToRealId.has(ref)) return tempIdToRealId.get(ref) ?? null;
+      if (existingVisibleIds.has(ref)) return ref;
+      return null;
+    };
+
+    if (Array.isArray(approvedEdges)) {
+      for (const e of approvedEdges.slice(0, 24)) {
+        if (!e || typeof e.sourceRef !== 'string' || typeof e.targetRef !== 'string') continue;
+        const sourceId = resolveRef(e.sourceRef);
+        const targetId = resolveRef(e.targetRef);
+        if (sourceId && targetId && sourceId !== targetId) {
+          const created = createEdge({
+            projectId,
+            sourceId,
+            targetId,
+            relation: normalizeRelation(String(e.relation || 'REFERENCES')),
+            rationale: typeof e.rationale === 'string' ? e.rationale : '',
+          });
+          if (created) createdEdges.push(created);
+        }
+      }
+    }
+
+    if (Array.isArray(approvedSupersedes)) {
+      for (const s of approvedSupersedes.slice(0, 10)) {
+        if (!s || typeof s.oldNodeId !== 'string' || typeof s.replacementRef !== 'string') continue;
+        const newId = resolveRef(s.replacementRef);
+        if (existingVisibleIds.has(s.oldNodeId) && newId && s.oldNodeId !== newId) {
+          const updated = supersedeNode({
+            projectId,
+            oldNodeId: s.oldNodeId,
+            newNodeId: newId,
+            reason: typeof s.reason === 'string' && s.reason.trim() ? s.reason.trim() : 'Approved during diff review',
+            actorUserId: req.auth!.userId,
+          });
+          if (updated) supersededNodeIds.push(updated.id);
+        }
+      }
+    }
+
+    const interaction = createInteraction({
+      projectId,
+      agentName: cleanAgent,
+      userId: writeCheck.userId,
+      appId: cleanApp,
+      sessionId: cleanSession,
+      kind: normalizeInteractionKind(String(kind || 'agent_result')),
+      commandOrPrompt: commandOrPrompt.trim(),
+      rawOutput: typeof rawOutput === 'string' ? rawOutput.trim() : '',
+      summary:
+        typeof summary === 'string' && summary.trim()
+          ? summary.trim()
+          : commandOrPrompt.trim().slice(0, 180),
+      extractedNodeIds: Array.from(touchedNodeIds),
+      supersededNodeIds,
+      extractionTokensUsed: Math.max(0, Math.round(Number(extractionTokensUsed) || 0)),
+    });
+
+    res.status(201).json({
+      interaction,
+      createdNodes,
+      createdEdges,
+      supersededNodeIds,
+      extractionTokensUsed: interaction.extractionTokensUsed,
+    });
+  }
+);
+
+app.post('/api/projects/:projectId/interactions', requireAuth, async (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const project = getProject(projectId);
   if (!project) {
@@ -422,13 +1234,21 @@ app.post('/api/projects/:projectId/interactions', async (req: Request, res: Resp
     res.status(400).json({ error: 'commandOrPrompt is required.' });
     return;
   }
+  const writeCheck = resolveAuthorizedWriteUser(
+    req.auth!,
+    typeof userId === 'string' ? userId : undefined
+  );
+  if (!writeCheck.ok) {
+    res.status(writeCheck.status).json({ error: writeCheck.error });
+    return;
+  }
   try {
     const result = await ingestInteractionWithGraph({
       projectId,
       agentName:
-        typeof agentName === 'string' && agentName.trim() ? agentName.trim() : 'Google Antigravity',
-      userId:
-        typeof userId === 'string' && userId.trim() ? userId.trim() : SHARED_USER_SCOPE,
+        typeof agentName === 'string' && agentName.trim() ? agentName.trim() : 'Claude Code',
+      userId: writeCheck.userId,
+      actorUserId: req.auth!.userId,
       appId: typeof appId === 'string' && appId.trim() ? appId.trim() : project.repoSlug,
       sessionId:
         typeof sessionId === 'string' && sessionId.trim()
@@ -446,8 +1266,11 @@ app.post('/api/projects/:projectId/interactions', async (req: Request, res: Resp
   }
 });
 
-// Token-Budgeted, Identity-Scoped Context Packet Assembly
-app.post('/api/projects/:projectId/assemble', async (req: Request, res: Response) => {
+// ============================================================================
+// Token-Budgeted, Server-Enforced Identity-Scoped Context Packet Assembly
+// ============================================================================
+
+app.post('/api/projects/:projectId/assemble', requireAuth, async (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const project = getProject(projectId);
   if (!project) {
@@ -457,32 +1280,48 @@ app.post('/api/projects/:projectId/assemble', async (req: Request, res: Response
 
   const {
     query = '',
-    userId = 'all',
+    userId = '',
     includeShared = true,
     includeSuperseded = false,
     tokenBudget = 900,
     synthesize = false,
   } = req.body ?? {};
 
+  const scopeCheck = resolveAuthorizedReadScope({
+    auth: req.auth!,
+    requestedUser: typeof userId === 'string' ? userId : '',
+    projectId,
+    auditReason: getAuditReason(req),
+    contextDescription: `Context assembly query: "${String(query || '').slice(0, 80)}"`,
+  });
+  if (!scopeCheck.ok) {
+    res.status(scopeCheck.status).json({ error: scopeCheck.error });
+    return;
+  }
+
   const assembled = assembleScopedContext({
     projectId,
     query: typeof query === 'string' ? query.trim() : '',
-    userId: typeof userId === 'string' ? userId.trim() : 'all',
+    userId: scopeCheck.effectiveUserId,
     includeShared: Boolean(includeShared),
     includeSuperseded: Boolean(includeSuperseded),
     tokenBudget: Number(tokenBudget) || 900,
   });
 
   let answer: string | null = null;
+  let citedNodeIds: string[] = [];
   let aiError: string | null = null;
 
   if (synthesize && typeof query === 'string' && query.trim().length >= 2) {
     try {
-      answer = await answerFromAssembledContext({
+      const grounded = await answerFromAssembledContext({
         project,
         query: query.trim(),
         promptPacket: assembled.promptPacket,
+        allowedNodeIds: assembled.items.map((item) => item.node.id),
       });
+      answer = grounded.answer;
+      citedNodeIds = grounded.citedNodeIds;
     } catch (err) {
       aiError = err instanceof Error ? err.message : 'AI synthesis unavailable.';
     }
@@ -492,11 +1331,12 @@ app.post('/api/projects/:projectId/assemble', async (req: Request, res: Response
     query: typeof query === 'string' ? query.trim() : '',
     ...assembled,
     answer,
+    citedNodeIds,
     aiError,
   });
 });
 
-app.post('/api/projects/:projectId/brief', async (req: Request, res: Response) => {
+app.post('/api/projects/:projectId/brief', requireAuth, async (req: AuthedRequest, res: Response) => {
   const projectId = String(req.params.projectId);
   const project = getProject(projectId);
   if (!project) {
@@ -506,28 +1346,39 @@ app.post('/api/projects/:projectId/brief', async (req: Request, res: Response) =
   const targetAgent =
     typeof req.body?.targetAgent === 'string' && req.body.targetAgent.trim()
       ? req.body.targetAgent.trim().slice(0, 60)
-      : 'Google Antigravity';
-  const userId =
-    typeof req.body?.userId === 'string' && req.body.userId.trim()
-      ? req.body.userId.trim().slice(0, 80)
-      : 'all';
+      : 'Claude Code';
+  const requestedUser =
+    typeof req.body?.userId === 'string' ? req.body.userId.trim().slice(0, 80) : '';
   const includeShared = req.body?.includeShared !== false;
   const focusArea =
     typeof req.body?.focusArea === 'string' ? req.body.focusArea.trim().slice(0, 240) : '';
 
+  const scopeCheck = resolveAuthorizedReadScope({
+    auth: req.auth!,
+    requestedUser,
+    projectId,
+    auditReason: getAuditReason(req),
+    contextDescription: `Handoff brief generation (${targetAgent})`,
+  });
+  if (!scopeCheck.ok) {
+    res.status(scopeCheck.status).json({ error: scopeCheck.error });
+    return;
+  }
+
+  const effectiveUser = scopeCheck.effectiveUserId;
   const allNodes = getProjectNodes(projectId);
   const scopedNodes = allNodes.filter((n) => {
     if (n.status !== 'current') return false;
-    if (userId === 'all') return true;
-    return n.userId === userId || (includeShared && n.userId === SHARED_USER_SCOPE);
+    if (effectiveUser === 'all') return true;
+    return n.userId === effectiveUser || (includeShared && n.userId === SHARED_USER_SCOPE);
   });
   const scopedNodeIds = new Set(scopedNodes.map((n) => n.id));
   const edges = getProjectEdges(projectId).filter(
     (e) => scopedNodeIds.has(e.sourceId) && scopedNodeIds.has(e.targetId)
   );
   const interactions = getProjectInteractions(projectId, 20).filter((i) => {
-    if (userId === 'all') return true;
-    return i.userId === userId || (includeShared && i.userId === SHARED_USER_SCOPE);
+    if (effectiveUser === 'all') return true;
+    return i.userId === effectiveUser || (includeShared && i.userId === SHARED_USER_SCOPE);
   });
 
   try {
@@ -537,13 +1388,13 @@ app.post('/api/projects/:projectId/brief', async (req: Request, res: Response) =
       edges,
       interactions,
       targetAgent,
-      userId: userId === 'all' ? 'All Identities' : userId,
+      userId: effectiveUser === 'all' ? 'Admin Cross-Scope Audit (All Identities)' : effectiveUser,
       focusArea,
     });
     res.json({
       projectId,
       targetAgent,
-      userId,
+      userId: effectiveUser,
       focusArea,
       markdown,
       referencedNodeIds,
@@ -560,33 +1411,38 @@ app.post('/api/projects/:projectId/brief', async (req: Request, res: Response) =
 
 // ============================================================================
 // Standards-Compliant MCP JSON-RPC 2.0 Streamable HTTP Endpoint (/mcp)
+// Identity is ALWAYS derived server-side from the verified Bearer token.
 // ============================================================================
 
 const MCP_TOOLS = [
   {
     name: 'assemble_context',
     description:
-      'Assemble a token-budgeted context packet containing ONLY the current, identity-scoped memories needed for the next response. Automatically filters out superseded facts and other users private scopes to cut token cost.',
+      'Assemble a token-budgeted context packet containing ONLY the current memories accessible to the authenticated Bearer token identity (plus org-shared invariants). Uses SQLite FTS5 BM25 + 128-dim FNV-1a trigram hash cosine + 1-hop graph expansion.',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string', description: 'Optional project ID.' },
         query: { type: 'string', description: 'The current task, file path, symbol, or user request.' },
-        userId: {
-          type: 'string',
-          description: 'Identity scope (e.g. maya@acme.dev). Keeps enterprise user context isolated.',
-        },
         includeShared: {
           type: 'boolean',
-          description: 'Include org-shared architectural invariants alongside userId memories (default true).',
+          description: 'Include org-shared architectural invariants alongside token user memories (default true).',
         },
         tokenBudget: {
           type: 'number',
-          description: 'Max token budget for the returned context packet (default 900).',
+          description: 'Max token budget using chars-div-4 heuristic (default 900).',
         },
         synthesize: {
           type: 'boolean',
-          description: 'When true, also synthesizes a concise direct answer grounded in the packet.',
+          description: 'When true, also synthesizes a concise answer citing exact returned [node_id]s.',
+        },
+        userId: {
+          type: 'string',
+          description: 'Admin-only cross-scope override (requires auditReason). Ignored/rejected for user-scoped tokens.',
+        },
+        auditReason: {
+          type: 'string',
+          description: 'Required when an admin token queries a different userId scope.',
         },
       },
       required: ['query'],
@@ -595,14 +1451,14 @@ const MCP_TOOLS = [
   {
     name: 'log_interaction',
     description:
-      'Single-pass memory compiler: archives a conversation, command, or confirmed agent outcome, tags it with user/agent/session identity, extracts compact graph nodes, and automatically supersedes contradicted old facts.',
+      'Archive a conversation, command, or confirmed agent outcome under the authenticated Bearer token identity, extract compact graph nodes (never auto-pinned), and supersede contradicted old facts.',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string' },
-        userId: { type: 'string', description: 'User identity (e.g. maya@acme.dev or org-shared).' },
-        agentName: { type: 'string', description: 'Coding agent name (e.g. Google Antigravity, Kilo Code, Cursor, Claude Code, Codex, Windsurf, Cline, Zed).' },
+        agentName: { type: 'string', description: 'Agent client name (e.g. Claude Code, Cursor, Windsurf, Cline, Custom).' },
         sessionId: { type: 'string', description: 'Optional session identifier.' },
+        shared: { type: 'boolean', description: 'When true, writes to org-shared scope instead of private token userId.' },
         kind: {
           type: 'string',
           enum: ['command', 'agent_result', 'decision', 'error'],
@@ -616,12 +1472,11 @@ const MCP_TOOLS = [
   {
     name: 'get_onboarding_brief',
     description:
-      'Generate a compact, current-facts-only architectural handoff brief scoped to a specific user and target agent so new agents start with zero forgotten invariants.',
+      'Generate a current-facts-only architectural handoff brief scoped to the authenticated Bearer token identity.',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string' },
-        userId: { type: 'string', description: 'User identity scope (default all).' },
         targetAgent: { type: 'string', description: 'Incoming agent name.' },
         focusArea: { type: 'string', description: 'Optional subsystem or branch focus.' },
       },
@@ -630,7 +1485,7 @@ const MCP_TOOLS = [
   {
     name: 'supersede_memory',
     description:
-      'Explicitly mark an outdated memory node as superseded by a newer current node so old facts never pollute future context windows.',
+      'Mark an outdated memory node as superseded by a newer current node and record an immutable audit event.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -645,13 +1500,13 @@ const MCP_TOOLS = [
   {
     name: 'add_graph_node',
     description:
-      'Record an identity-scoped architectural invariant, decision, bug warning, or file note directly in the project knowledge graph.',
+      'Record an architectural invariant, decision, bug warning, or file note bound to the authenticated Bearer token identity.',
     inputSchema: {
       type: 'object',
       properties: {
         projectId: { type: 'string' },
-        userId: { type: 'string' },
         sessionId: { type: 'string' },
+        shared: { type: 'boolean', description: 'Store in org-shared scope (default false = private to token identity).' },
         type: {
           type: 'string',
           enum: ['architecture', 'decision', 'file', 'command', 'bug', 'agent_run'],
@@ -675,20 +1530,27 @@ const MCP_TOOLS = [
 app.get('/mcp', (_req: Request, res: Response) => {
   res.json({
     name: 'anchorgraph-memory-mcp',
-    version: '2.0.0',
+    version: '2.1.0',
     protocolVersion: '2025-03-26',
     transport: 'streamable-http-jsonrpc',
-    capabilities: ['identity-scoping', 'fact-freshness', 'token-budget-assembly'],
+    authentication: 'Authorization: Bearer <scoped-api-token>',
+    retrievalEngine: RETRIEVAL_ENGINE_NAME,
+    tokenizer: TOKENIZER_NAME,
+    capabilities: ['server-side-bearer-identity', 'fact-freshness-audit', 'token-budget-assembly'],
     tools: MCP_TOOLS.map((t) => t.name),
   });
 });
 
 app.post('/mcp', async (req: Request, res: Response) => {
-  if (!isAuthorizedMcp(req)) {
+  const auth = authenticateRequest(req);
+  if (!auth) {
     res.status(401).json({
       jsonrpc: '2.0',
       id: req.body?.id ?? null,
-      error: { code: -32001, message: 'Unauthorized: Missing or invalid MCP Bearer token.' },
+      error: {
+        code: -32001,
+        message: 'Unauthorized: Missing or invalid Authorization: Bearer token.',
+      },
     });
     return;
   }
@@ -704,33 +1566,24 @@ app.post('/mcp', async (req: Request, res: Response) => {
 
   const agentClient =
     typeof req.headers['x-mcp-client'] === 'string'
-      ? req.headers['x-mcp-client']
+      ? req.headers['x-mcp-client'].slice(0, 60)
       : typeof (params.clientInfo as { name?: string } | undefined)?.name === 'string'
-        ? String((params.clientInfo as { name?: string }).name)
+        ? String((params.clientInfo as { name?: string }).name).slice(0, 60)
         : 'mcp-http-client';
-
-  const headerUserId =
-    typeof req.headers['x-anchorgraph-user'] === 'string' && req.headers['x-anchorgraph-user'].trim()
-      ? req.headers['x-anchorgraph-user'].trim()
-      : null;
 
   const args = (params.arguments && typeof params.arguments === 'object'
     ? params.arguments
     : {}) as Record<string, unknown>;
 
-  const userId =
-    typeof args.userId === 'string' && args.userId.trim()
-      ? args.userId.trim()
-      : headerUserId ??
-        (typeof req.query.userId === 'string' && req.query.userId.trim()
-          ? req.query.userId.trim()
-          : SHARED_USER_SCOPE);
+  // Identity is ALWAYS derived from the verified server-side Bearer token.
+  // X-AnchorGraph-User headers are intentionally ignored.
+  const tokenUserId = auth.userId;
 
   const sessionId =
     typeof args.sessionId === 'string' && args.sessionId.trim()
-      ? args.sessionId.trim()
+      ? args.sessionId.trim().slice(0, 80)
       : typeof req.headers['x-anchorgraph-session'] === 'string'
-        ? req.headers['x-anchorgraph-session']
+        ? req.headers['x-anchorgraph-session'].slice(0, 80)
         : 'sess_mcp';
 
   const requestedProjectId =
@@ -749,7 +1602,7 @@ app.post('/mcp', async (req: Request, res: Response) => {
         method: method || 'unknown',
         toolName,
         agentClient,
-        userId,
+        userId: tokenUserId,
         sessionId,
         status,
         durationMs: Date.now() - startedAt,
@@ -770,10 +1623,12 @@ app.post('/mcp', async (req: Request, res: Response) => {
         },
         serverInfo: {
           name: 'anchorgraph-memory',
-          version: '2.0.0',
+          version: '2.1.0',
+          authenticatedUser: auth.userId,
+          role: auth.role,
         },
       };
-      finishLog('ok', null, params);
+      finishLog('ok', null, { authenticatedUser: auth.userId });
       res.json({ jsonrpc: '2.0', id: rpcId, result });
       return;
     }
@@ -793,7 +1648,7 @@ app.post('/mcp', async (req: Request, res: Response) => {
       const projects = listProjects();
       const resources = projects.map((p) => ({
         uri: `anchorgraph://projects/${p.id}/graph`,
-        name: `${p.name} Knowledge Graph`,
+        name: `${p.name} Knowledge Graph (Scoped to ${auth.userId})`,
         description: p.description || `Graph memory for ${p.repoSlug}`,
         mimeType: 'application/json',
       }));
@@ -816,7 +1671,22 @@ app.post('/mcp', async (req: Request, res: Response) => {
         });
         return;
       }
-      finishLog('ok', null, { uri });
+
+      const scopedNodes = snapshot.nodes.filter(
+        (n) => n.userId === auth.userId || n.userId === SHARED_USER_SCOPE
+      );
+      const scopedIds = new Set(scopedNodes.map((n) => n.id));
+      const scopedSnapshot = {
+        ...snapshot,
+        scopedTo: auth.userId,
+        nodes: scopedNodes,
+        edges: snapshot.edges.filter((e) => scopedIds.has(e.sourceId) && scopedIds.has(e.targetId)),
+        interactions: snapshot.interactions.filter(
+          (i) => i.userId === auth.userId || i.userId === SHARED_USER_SCOPE
+        ),
+      };
+
+      finishLog('ok', null, { uri, scopedTo: auth.userId });
       res.json({
         jsonrpc: '2.0',
         id: rpcId,
@@ -825,7 +1695,7 @@ app.post('/mcp', async (req: Request, res: Response) => {
             {
               uri,
               mimeType: 'application/json',
-              text: JSON.stringify(snapshot, null, 2),
+              text: JSON.stringify(scopedSnapshot, null, 2),
             },
           ],
         },
@@ -843,23 +1713,48 @@ app.post('/mcp', async (req: Request, res: Response) => {
         const tokenBudget = Number(args.tokenBudget || 900);
         const synthesize = Boolean(args.synthesize);
 
+        const requestedScope = typeof args.userId === 'string' ? args.userId.trim() : '';
+        const auditReason =
+          typeof args.auditReason === 'string' ? args.auditReason.trim() : getAuditReason(req);
+
+        const scopeCheck = resolveAuthorizedReadScope({
+          auth,
+          requestedUser: requestedScope,
+          projectId: project.id,
+          auditReason,
+          contextDescription: `MCP ${toolName} query: "${query.slice(0, 80)}"`,
+        });
+        if (!scopeCheck.ok) {
+          finishLog('error', toolName, { error: scopeCheck.error });
+          res.json({
+            jsonrpc: '2.0',
+            id: rpcId,
+            error: { code: -32003, message: scopeCheck.error },
+          });
+          return;
+        }
+
         const assembled = assembleScopedContext({
           projectId: project.id,
           query,
-          userId: typeof args.userId === 'string' && args.userId.trim() ? args.userId.trim() : userId,
+          userId: scopeCheck.effectiveUserId,
           includeShared,
           includeSuperseded: false,
           tokenBudget,
         });
 
         let answer: string | null = null;
+        let citedNodeIds: string[] = [];
         if (synthesize) {
           try {
-            answer = await answerFromAssembledContext({
+            const grounded = await answerFromAssembledContext({
               project,
               query,
               promptPacket: assembled.promptPacket,
+              allowedNodeIds: assembled.items.map((item) => item.node.id),
             });
+            answer = grounded.answer;
+            citedNodeIds = grounded.citedNodeIds;
           } catch {
             answer = null;
           }
@@ -882,7 +1777,9 @@ app.post('/mcp', async (req: Request, res: Response) => {
                   {
                     scope: assembled.scope,
                     metrics: assembled.metrics,
+                    citedNodeIds,
                     answer,
+                    excludedItems: assembled.excludedItems,
                     promptPacket: assembled.promptPacket,
                   },
                   null,
@@ -901,12 +1798,14 @@ app.post('/mcp', async (req: Request, res: Response) => {
         if (!commandOrPrompt) {
           throw new Error('commandOrPrompt is required.');
         }
-        const agentName = String(args.agentName ?? agentClient ?? 'Google Antigravity');
+        const writeUser = args.shared === true ? SHARED_USER_SCOPE : tokenUserId;
+        const agentName = String(args.agentName ?? agentClient ?? 'Claude Code');
         const kind = normalizeInteractionKind(String(args.kind ?? 'agent_result'));
         const result = await ingestInteractionWithGraph({
           projectId: project.id,
           agentName,
-          userId,
+          userId: writeUser,
+          actorUserId: tokenUserId,
           appId: project.repoSlug,
           sessionId,
           kind,
@@ -914,9 +1813,10 @@ app.post('/mcp', async (req: Request, res: Response) => {
           rawOutput,
         });
         finishLog('ok', toolName, {
-          userId,
+          userId: writeUser,
           nodesAdded: result.createdNodes.length,
           superseded: result.supersededNodeIds.length,
+          extractionTokensUsed: result.extractionTokensUsed,
         });
         res.json({
           jsonrpc: '2.0',
@@ -929,10 +1829,11 @@ app.post('/mcp', async (req: Request, res: Response) => {
                   {
                     status: 'indexed',
                     projectId: project.id,
-                    userId,
+                    userId: writeUser,
                     sessionId,
                     interactionId: result.interaction.id,
                     summary: result.interaction.summary,
+                    extractionTokensUsed: result.extractionTokensUsed,
                     createdNodes: result.createdNodes.map((n) => ({
                       id: n.id,
                       type: n.type,
@@ -958,13 +1859,20 @@ app.post('/mcp', async (req: Request, res: Response) => {
         if (!oldNodeId || !newNodeId) {
           throw new Error('oldNodeId and newNodeId are required.');
         }
+        const allNodes = getProjectNodes(project.id);
+        const oldNode = allNodes.find((n) => n.id === oldNodeId);
+        const newNode = allNodes.find((n) => n.id === newNodeId);
+        if (!oldNode || !newNode || !canAccessNode(auth, oldNode) || !canAccessNode(auth, newNode)) {
+          throw new Error('Forbidden or missing nodes for supersede.');
+        }
         const updated = supersedeNode({
           projectId: project.id,
           oldNodeId,
           newNodeId,
           reason: String(args.reason ?? `Marked superseded by ${agentClient}`),
+          actorUserId: tokenUserId,
         });
-        if (!updated) throw new Error('Unable to supersede node. Verify both IDs exist.');
+        if (!updated) throw new Error('Unable to supersede node. Verify both IDs exist and differ.');
         finishLog('ok', toolName, { oldNodeId, newNodeId });
         res.json({
           jsonrpc: '2.0',
@@ -977,20 +1885,19 @@ app.post('/mcp', async (req: Request, res: Response) => {
       }
 
       if (toolName === 'get_onboarding_brief') {
-        const targetAgent = String(args.targetAgent ?? agentClient ?? 'Google Antigravity');
+        const targetAgent = String(args.targetAgent ?? agentClient ?? 'Claude Code');
         const focusArea = String(args.focusArea ?? '');
-        const scopeUser = typeof args.userId === 'string' && args.userId.trim() ? args.userId.trim() : userId;
         const nodes = getProjectNodes(project.id).filter(
           (n) =>
             n.status === 'current' &&
-            (scopeUser === 'all' || n.userId === scopeUser || n.userId === SHARED_USER_SCOPE)
+            (n.userId === tokenUserId || n.userId === SHARED_USER_SCOPE)
         );
         const nodeIds = new Set(nodes.map((n) => n.id));
         const edges = getProjectEdges(project.id).filter(
           (e) => nodeIds.has(e.sourceId) && nodeIds.has(e.targetId)
         );
         const interactions = getProjectInteractions(project.id, 15).filter(
-          (i) => scopeUser === 'all' || i.userId === scopeUser || i.userId === SHARED_USER_SCOPE
+          (i) => i.userId === tokenUserId || i.userId === SHARED_USER_SCOPE
         );
         const { markdown, referencedNodeIds } = await synthesizeOnboardingBrief({
           project,
@@ -998,10 +1905,10 @@ app.post('/mcp', async (req: Request, res: Response) => {
           edges,
           interactions,
           targetAgent,
-          userId: scopeUser,
+          userId: tokenUserId,
           focusArea,
         });
-        finishLog('ok', toolName, { targetAgent, scopeUser, cited: referencedNodeIds.length });
+        finishLog('ok', toolName, { targetAgent, scopeUser: tokenUserId, cited: referencedNodeIds.length });
         res.json({
           jsonrpc: '2.0',
           id: rpcId,
@@ -1016,6 +1923,7 @@ app.post('/mcp', async (req: Request, res: Response) => {
         const label = String(args.label ?? '').trim();
         const summary = String(args.summary ?? '').trim();
         if (!label || !summary) throw new Error('label and summary are required.');
+        const writeUser = args.shared === true ? SHARED_USER_SCOPE : tokenUserId;
         const node = createNode({
           projectId: project.id,
           type: normalizeNodeType(String(args.type ?? 'decision')),
@@ -1024,22 +1932,27 @@ app.post('/mcp', async (req: Request, res: Response) => {
           details: typeof args.details === 'string' ? args.details : '',
           filePath: typeof args.filePath === 'string' && args.filePath.trim() ? args.filePath : null,
           agentSource: agentClient,
-          userId,
+          userId: writeUser,
           appId: project.repoSlug,
           sessionId,
           pinned: Boolean(args.pinned),
         });
         let linkedEdge: GraphEdge | null = null;
         if (typeof args.linkToNodeId === 'string' && args.linkToNodeId.trim()) {
-          linkedEdge = createEdge({
-            projectId: project.id,
-            sourceId: node.id,
-            targetId: args.linkToNodeId.trim(),
-            relation: normalizeRelation(String(args.relation ?? 'REFERENCES')),
-            rationale: `Linked by ${agentClient}`,
-          });
+          const targetNode = getProjectNodes(project.id).find(
+            (n) => n.id === String(args.linkToNodeId).trim()
+          );
+          if (targetNode && canAccessNode(auth, targetNode)) {
+            linkedEdge = createEdge({
+              projectId: project.id,
+              sourceId: node.id,
+              targetId: targetNode.id,
+              relation: normalizeRelation(String(args.relation ?? 'REFERENCES')),
+              rationale: `Linked by ${agentClient}`,
+            });
+          }
         }
-        finishLog('ok', toolName, { nodeId: node.id, userId });
+        finishLog('ok', toolName, { nodeId: node.id, userId: writeUser });
         res.json({
           jsonrpc: '2.0',
           id: rpcId,
@@ -1076,43 +1989,31 @@ app.post('/mcp', async (req: Request, res: Response) => {
   }
 });
 
-// Downloadable local stdio-to-HTTP MCP bridge script for Antigravity, Kilo Code, Cursor, Codex, Claude Code, Windsurf, Cline, Zed, T3 Code
+// Downloadable local stdio-to-HTTP MCP bridge script (derives identity strictly from ANCHORGRAPH_TOKEN)
 app.get('/api/mcp/bridge-script', (req: Request, res: Response) => {
-  const rawProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
-    .split(',')[0]
-    .trim();
-  const proto = rawProto === 'http' ? 'http' : 'https';
-  const rawHost = String(req.headers['x-forwarded-host'] || req.headers.host || 'localhost:3000')
-    .split(',')[0]
-    .trim();
-  const safeHost = /^[a-zA-Z0-9._:-]+$/.test(rawHost) ? rawHost : 'localhost:3000';
-  const baseUrl =
-    process.env.APP_URL && process.env.APP_URL !== 'MY_APP_URL'
-      ? process.env.APP_URL.replace(/\/$/, '')
-      : `${proto}://${safeHost}`;
+  const baseUrl = getSafePublicBaseUrl(req);
   const rawProjectId =
     typeof req.query.projectId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(req.query.projectId.trim())
       ? req.query.projectId.trim()
       : getDefaultProject().id;
-  const rawUserId =
-    typeof req.query.userId === 'string' && /^[a-zA-Z0-9_.@+-]{1,80}$/.test(req.query.userId.trim())
-      ? req.query.userId.trim()
-      : SHARED_USER_SCOPE;
   const endpointUrl = `${baseUrl}/mcp?projectId=${encodeURIComponent(rawProjectId)}`;
 
   const script = `#!/usr/bin/env node
 /**
- * AnchorGraph Universal Stdio-to-HTTP MCP Bridge
- * Works with Google Antigravity, Kilo Code, Cursor, OpenAI Codex, Claude Code,
- * Windsurf, Cline, Zed, T3 Code, and any stdio MCP client.
+ * AnchorGraph Stdio-to-HTTP MCP Bridge
+ * Verified with Claude Code, Cursor, Windsurf, Cline, and any stdio MCP client.
+ * Identity is derived strictly server-side from ANCHORGRAPH_TOKEN (Bearer auth).
  */
 import readline from 'node:readline';
 
 const endpoint = process.env.ANCHORGRAPH_URL || ${JSON.stringify(endpointUrl)};
-const apiToken = process.env.ANCHORGRAPH_TOKEN || '';
-const clientName = process.env.ANCHORGRAPH_CLIENT || 'google-antigravity';
-const userId = process.env.ANCHORGRAPH_USER || ${JSON.stringify(rawUserId)};
+const apiToken = (process.env.ANCHORGRAPH_TOKEN || '').trim();
+const clientName = process.env.ANCHORGRAPH_CLIENT || 'claude-code';
 const sessionId = process.env.ANCHORGRAPH_SESSION || \`sess_\${Date.now().toString(36)}\`;
+
+if (!apiToken) {
+  process.stderr.write('[AnchorGraph] Warning: ANCHORGRAPH_TOKEN is not set. Requests will be rejected with 401.\\n');
+}
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 
@@ -1129,11 +2030,10 @@ rl.on('line', async (line) => {
   try {
     const headers = {
       'Content-Type': 'application/json',
+      'Authorization': \`Bearer \${apiToken}\`,
       'X-MCP-Client': clientName,
-      'X-AnchorGraph-User': userId,
       'X-AnchorGraph-Session': sessionId,
     };
-    if (apiToken) headers['Authorization'] = \`Bearer \${apiToken}\`;
 
     const response = await fetch(endpoint, {
       method: 'POST',

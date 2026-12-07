@@ -3,8 +3,10 @@ import {
   ArrowRight,
   Check,
   Copy,
+  FileCheck2,
   History,
   Link2,
+  Loader2,
   Pencil,
   Pin,
   PinOff,
@@ -12,13 +14,21 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { EdgeRelation, GraphEdge, GraphNode, InteractionRecord, MemoryStatus } from '../types';
-import { ALL_RELATIONS, formatRelativeTime, NODE_TYPE_META } from '../lib/graphMeta';
+import type {
+  AuditEvent,
+  EdgeRelation,
+  GraphEdge,
+  GraphNode,
+  InteractionRecord,
+  MemoryStatus,
+} from '../types';
+import { ALL_RELATIONS, formatRelativeTime, formatTimestamp, NODE_TYPE_META } from '../lib/graphMeta';
 
 interface NodeInspectorProps {
   nodes: GraphNode[];
   edges: GraphEdge[];
   interactions: InteractionRecord[];
+  auditEvents: AuditEvent[];
   selectedNodeId: string | null;
   onSelectNode: (nodeId: string | null) => void;
   onUpdateNode: (
@@ -34,6 +44,7 @@ interface NodeInspectorProps {
       pinned: boolean;
     }>
   ) => Promise<void>;
+  onCheckFileSync: (nodeId: string) => Promise<void>;
   onSupersedeNode: (oldNodeId: string, newNodeId: string, reason: string) => Promise<void>;
   onDeleteNode: (nodeId: string) => Promise<void>;
   onCreateEdge: (input: {
@@ -49,9 +60,11 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   nodes,
   edges,
   interactions,
+  auditEvents,
   selectedNodeId,
   onSelectNode,
   onUpdateNode,
+  onCheckFileSync,
   onSupersedeNode,
   onDeleteNode,
   onCreateEdge,
@@ -65,6 +78,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   const [editFilePath, setEditFilePath] = useState('');
   const [editUserId, setEditUserId] = useState('');
   const [saving, setSaving] = useState(false);
+  const [checkingSync, setCheckingSync] = useState(false);
 
   const [showLinkForm, setShowLinkForm] = useState(false);
   const [linkTargetId, setLinkTargetId] = useState('');
@@ -106,6 +120,11 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
         i.supersededNodeIds.includes(selectedNode.id)
     );
   }, [interactions, selectedNode]);
+
+  const nodeAuditEvents = useMemo(() => {
+    if (!selectedNode) return [];
+    return auditEvents.filter((ev) => ev.targetNodeId === selectedNode.id);
+  }, [auditEvents, selectedNode]);
 
   const startEditing = () => {
     if (!selectedNode) return;
@@ -172,6 +191,16 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
     }
   };
 
+  const handleCheckSync = async () => {
+    if (!selectedNode) return;
+    setCheckingSync(true);
+    try {
+      await onCheckFileSync(selectedNode.id);
+    } finally {
+      setCheckingSync(false);
+    }
+  };
+
   const copyNodeId = () => {
     if (!selectedNode) return;
     navigator.clipboard?.writeText(selectedNode.id);
@@ -187,7 +216,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
             Memory Inspector
           </h2>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-            Click any node to inspect its identity scope, freshness state, provenance runs, and dependencies.
+            Click any node to inspect its identity scope, file SHA-256 sync state, supersede audit trail, and graph links.
           </p>
         </div>
 
@@ -203,7 +232,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
 
           {pinnedNodes.length === 0 ? (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              Pin critical decisions or pitfalls so incoming agents always prioritize them.
+              Pin human-verified architectural constraints so incoming agents always prioritize them. Automated hooks never auto-pin invariants.
             </p>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -247,7 +276,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
           </div>
           {supersededNodes.length === 0 ? (
             <p className="text-xs text-slate-500 dark:text-slate-400">
-              No outdated facts superseded yet. When new decisions contradict older ones, AnchorGraph marks the old fact superseded so it stops entering prompt windows.
+              No outdated facts superseded yet. When new decisions contradict older ones, superseded nodes are excluded from default context assembly and logged in the audit trail.
             </p>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
@@ -283,6 +312,15 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
   const otherNodes = nodes.filter((n) => n.id !== selectedNode.id);
   const currentReplacementCandidates = otherNodes.filter((n) => n.status === 'current');
   const supersededByNode = selectedNode.supersededBy ? nodeMap.get(selectedNode.supersededBy) : null;
+
+  const syncStatusColor =
+    selectedNode.fileSyncStatus === 'synced'
+      ? 'text-emerald-700 dark:text-emerald-400'
+      : selectedNode.fileSyncStatus === 'stale'
+        ? 'text-amber-700 dark:text-amber-400'
+        : selectedNode.fileSyncStatus === 'missing'
+          ? 'text-red-600 dark:text-red-400'
+          : 'text-slate-500 dark:text-slate-400';
 
   return (
     <aside className="w-full lg:w-[360px] shrink-0 border-t lg:border-t-0 lg:border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex flex-col h-full overflow-y-auto">
@@ -328,7 +366,6 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
               {selectedNode.label}
             </h2>
 
-            {/* Clean unboxed identity & provenance metadata */}
             <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] font-mono text-slate-500 dark:text-slate-400">
               <span>{selectedNode.id}</span>
               <button
@@ -372,15 +409,54 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                     className="inline-flex items-center gap-1 text-[11px] font-medium hover:underline"
                   >
                     <RotateCcw className="w-3 h-3" />
-                    Restore as Current Fact
+                    Restore as Current Fact (logged to audit trail)
                   </button>
                 </div>
               </div>
             )}
 
+            {/* File Sync Status & SHA-256 Check */}
             {selectedNode.filePath && (
-              <div className="mt-2.5 text-xs font-mono text-teal-700 dark:text-teal-400 break-all">
-                {selectedNode.filePath}
+              <div className="mt-3 p-3 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-mono text-teal-700 dark:text-teal-400 break-all">
+                    {selectedNode.filePath}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCheckSync}
+                    disabled={checkingSync}
+                    className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium rounded border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-900 disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    {checkingSync ? (
+                      <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : (
+                      <FileCheck2 className="w-3 h-3" />
+                    )}
+                    Check Sync
+                  </button>
+                </div>
+                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono">
+                  <span className={`font-semibold uppercase ${syncStatusColor}`}>
+                    {selectedNode.fileSyncStatus ?? 'untracked'}
+                  </span>
+                  {selectedNode.fileHash && (
+                    <>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        sha256:{selectedNode.fileHash.slice(0, 12)}
+                      </span>
+                    </>
+                  )}
+                  {selectedNode.lastSyncedAt && (
+                    <>
+                      <span className="text-slate-400">·</span>
+                      <span className="text-slate-500 dark:text-slate-400">
+                        checked {formatRelativeTime(selectedNode.lastSyncedAt)}
+                      </span>
+                    </>
+                  )}
+                </div>
               </div>
             )}
 
@@ -466,7 +542,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
                   type="text"
                   value={supersedeReason}
                   onChange={(e) => setSupersedeReason(e.target.value)}
-                  placeholder="Reason (e.g. Migrated from Redis to Postgres lock)"
+                  placeholder="Reason (logged in immutable audit trail)"
                   className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
                 />
                 <div className="flex items-center gap-2">
@@ -542,7 +618,7 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
             </div>
             <div>
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
-                Technical Details & Constraints
+                Technical Details &amp; Constraints
               </label>
               <textarea
                 rows={3}
@@ -681,6 +757,34 @@ export const NodeInspector: React.FC<NodeInspectorProps> = ({
           </ul>
         )}
       </div>
+
+      {/* Node Supersede / Restore Audit Trail */}
+      {nodeAuditEvents.length > 0 && (
+        <div className="p-5 border-b border-slate-200 dark:border-slate-800">
+          <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300 mb-3">
+            Version Audit Log <span className="font-mono tabular-nums text-slate-400">({nodeAuditEvents.length})</span>
+          </h3>
+          <ul className="divide-y divide-slate-100 dark:divide-slate-800/80">
+            {nodeAuditEvents.map((ev) => (
+              <li key={ev.id} className="py-2 first:pt-0 text-[11px] space-y-0.5">
+                <div className="flex items-center justify-between gap-2 font-mono">
+                  <span className="font-semibold text-amber-700 dark:text-amber-400">{ev.action}</span>
+                  <span className="text-slate-400">{formatTimestamp(ev.createdAt)}</span>
+                </div>
+                <div className="text-slate-600 dark:text-slate-400">
+                  By <span className="font-mono text-slate-800 dark:text-slate-200">{ev.actorUserId}</span>
+                  {ev.reason ? ` — ${ev.reason}` : ''}
+                </div>
+                {ev.oldValue && ev.newValue && (
+                  <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 truncate">
+                    {ev.oldValue} → {ev.newValue}
+                  </div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* Provenance Interactions */}
       <div className="p-5">

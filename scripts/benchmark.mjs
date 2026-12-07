@@ -1,9 +1,11 @@
 /**
  * AnchorGraph Reproducible Token-Reduction, Isolation & Latency Benchmark
  *
- * Benchmarks AnchorGraph's Triple-Stream Hybrid Retrieval (SQLite FTS5 BM25 +
- * 128-dim Semantic Cosine Vectors + 1-Hop Graph Traversal) against full-history
- * prompt replay across 25, 100, and 250 stored memories.
+ * Benchmarks AnchorGraph's Hybrid Lexical+Graph Retrieval (SQLite FTS5 BM25 +
+ * 128-dim FNV-1a trigram hash cosine [lexical, non-neural] + 1-Hop Graph Traversal)
+ * against worst-case naive full-history prompt replay across 25, 100, and 250 memories.
+ *
+ * Tokenizer: chars-div-4-heuristic (Math.ceil(chars / 4))
  *
  * Run: npm run benchmark
  */
@@ -174,13 +176,13 @@ function runScenario(memoryCount) {
 
 const results = [25, 100, 250].map(runScenario);
 
-console.log('\nAnchorGraph Hybrid Retrieval Benchmark (SQLite FTS5 BM25 + 128-dim Cosine Vector + 1-Hop Graph)');
-console.log('Target Budget: 800 tokens | Identity Scope: alice@bench.dev + org-shared\n');
-console.log('| Stored Memories | Full-History Tokens | AnchorGraph Packet | Token Reduction | Median Latency | Stale Leakage | Cross-User Leakage |');
+console.log('\nAnchorGraph Hybrid Retrieval Benchmark (SQLite FTS5 BM25 + 128-dim FNV-1a Trigram Hash Cosine [lexical] + 1-Hop Graph)');
+console.log('Tokenizer: chars-div-4-heuristic | Target Budget: 800 tokens | Baseline: worst-case naive full-history replay\n');
+console.log('| Stored Memories | Naive Full-History | AnchorGraph Packet | Gross Token Reduction | In-Process Median Latency | Stale Leakage | Cross-User Leakage |');
 console.log('| ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
 for (const r of results) {
   console.log(
     `| ${r.memoryCount} | ${r.fullHistoryTokens.toLocaleString()} tok | ${r.assembledTokens.toLocaleString()} tok | **${r.tokenReductionPct}%** | ${r.medianLatencyMs} ms | ${r.staleLeakagePct}% | ${r.crossUserLeakagePct}% |`
   );
 }
-console.log('');
+console.log('\nNote: Gross reduction excludes optional LLM extraction overhead on write turns. Run `npm run eval` for end-to-end HTTP+Bearer latency and Recall@K/MRR.\n');

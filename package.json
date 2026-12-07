@@ -12,6 +12,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "benchmark": "tsx scripts/benchmark.mjs",
+    "eval": "tsx scripts/eval.mjs",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

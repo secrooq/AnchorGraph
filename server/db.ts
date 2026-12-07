@@ -4,7 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type {
   AssembledMemoryItem,
+  AuditAction,
+  AuditEvent,
   EdgeRelation,
+  ExcludedMemoryItem,
+  FileSyncStatus,
   GraphEdge,
   GraphNode,
   IndustryDomain,
@@ -17,6 +21,10 @@ import type {
   SavingsSummary,
 } from '../src/types.ts';
 import { getIndustryTemplate } from './industryTemplates.ts';
+
+export const TOKENIZER_NAME = 'chars-div-4-heuristic (Math.ceil(chars / 4))';
+export const RETRIEVAL_ENGINE_NAME =
+  'SQLite FTS5 BM25 + 128-dim FNV-1a trigram hash cosine (lexical, non-neural) + 1-hop graph';
 
 const VALID_NODE_TYPES = new Set<NodeType>([
   'architecture',
@@ -192,11 +200,47 @@ db.exec(`
     FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
   );
 
+  CREATE TABLE IF NOT EXISTS admin_credentials (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    password_hash TEXT NOT NULL,
+    salt TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE IF NOT EXISTS api_tokens (
+    id TEXT PRIMARY KEY,
+    label TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'user',
+    token_prefix TEXT NOT NULL,
+    token_hash TEXT NOT NULL UNIQUE,
+    created_by TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    last_used_at TEXT,
+    revoked_at TEXT
+  );
+
+  CREATE TABLE IF NOT EXISTS audit_events (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    actor_user_id TEXT NOT NULL,
+    action TEXT NOT NULL,
+    target_node_id TEXT,
+    target_user_id TEXT,
+    old_value TEXT NOT NULL DEFAULT '',
+    new_value TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_nodes_project ON nodes(project_id);
   CREATE INDEX IF NOT EXISTS idx_edges_project ON edges(project_id);
   CREATE INDEX IF NOT EXISTS idx_interactions_project ON interactions(project_id);
   CREATE INDEX IF NOT EXISTS idx_mcp_logs_project ON mcp_logs(project_id);
   CREATE INDEX IF NOT EXISTS idx_savings_project ON savings_events(project_id);
+  CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);
+  CREATE INDEX IF NOT EXISTS idx_audit_events_project ON audit_events(project_id, created_at);
 `);
 
 function ensureColumn(table: string, column: string, definition: string): void {
@@ -213,10 +257,14 @@ ensureColumn('nodes', 'session_id', "TEXT NOT NULL DEFAULT 'sess_default'");
 ensureColumn('nodes', 'status', "TEXT NOT NULL DEFAULT 'current'");
 ensureColumn('nodes', 'superseded_by', 'TEXT');
 ensureColumn('nodes', 'valid_until', 'TEXT');
+ensureColumn('nodes', 'file_hash', 'TEXT');
+ensureColumn('nodes', 'last_synced_at', 'TEXT');
+ensureColumn('nodes', 'file_sync_status', "TEXT NOT NULL DEFAULT 'untracked'");
 ensureColumn('interactions', 'user_id', "TEXT NOT NULL DEFAULT 'org-shared'");
 ensureColumn('interactions', 'app_id', "TEXT NOT NULL DEFAULT 'workspace'");
 ensureColumn('interactions', 'session_id', "TEXT NOT NULL DEFAULT 'sess_default'");
 ensureColumn('interactions', 'superseded_node_ids', "TEXT NOT NULL DEFAULT '[]'");
+ensureColumn('interactions', 'extraction_tokens_used', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('mcp_logs', 'user_id', "TEXT NOT NULL DEFAULT 'org-shared'");
 ensureColumn('mcp_logs', 'session_id', "TEXT NOT NULL DEFAULT 'sess_default'");
 
@@ -413,6 +461,9 @@ interface NodeRow {
   summary: string;
   details: string;
   file_path: string | null;
+  file_hash?: string | null;
+  last_synced_at?: string | null;
+  file_sync_status?: string;
   agent_source: string;
   user_id: string;
   app_id: string;
@@ -448,6 +499,7 @@ interface InteractionRow {
   summary: string;
   extracted_node_ids: string;
   superseded_node_ids: string;
+  extraction_tokens_used?: number;
   created_at: string;
 }
 
@@ -462,6 +514,19 @@ interface McpLogRow {
   status: string;
   duration_ms: number;
   payload_preview: string;
+  created_at: string;
+}
+
+interface AuditEventRow {
+  id: string;
+  project_id: string;
+  actor_user_id: string;
+  action: string;
+  target_node_id: string | null;
+  target_user_id: string | null;
+  old_value: string;
+  new_value: string;
+  reason: string;
   created_at: string;
 }
 
@@ -489,6 +554,11 @@ function mapProject(row: ProjectRow): Project {
   };
 }
 
+function normalizeFileSyncStatus(val: string | undefined): FileSyncStatus {
+  if (val === 'synced' || val === 'stale' || val === 'missing') return val;
+  return 'untracked';
+}
+
 function mapNode(row: NodeRow): GraphNode {
   return {
     id: row.id,
@@ -498,6 +568,9 @@ function mapNode(row: NodeRow): GraphNode {
     summary: row.summary,
     details: row.details,
     filePath: row.file_path,
+    fileHash: row.file_hash ?? null,
+    lastSyncedAt: row.last_synced_at ?? null,
+    fileSyncStatus: normalizeFileSyncStatus(row.file_sync_status),
     agentSource: row.agent_source,
     userId: row.user_id || SHARED_USER_SCOPE,
     appId: row.app_id || 'workspace',
@@ -537,6 +610,22 @@ function mapInteraction(row: InteractionRow): InteractionRecord {
     summary: row.summary,
     extractedNodeIds: parseJsonStringArray(row.extracted_node_ids),
     supersededNodeIds: parseJsonStringArray(row.superseded_node_ids),
+    extractionTokensUsed: Number(row.extraction_tokens_used ?? 0),
+    createdAt: row.created_at,
+  };
+}
+
+function mapAuditEvent(row: AuditEventRow): AuditEvent {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    actorUserId: row.actor_user_id,
+    action: row.action as AuditAction,
+    targetNodeId: row.target_node_id,
+    targetUserId: row.target_user_id,
+    oldValue: row.old_value,
+    newValue: row.new_value,
+    reason: row.reason,
     createdAt: row.created_at,
   };
 }
@@ -585,7 +674,7 @@ function upgradeSeededProjectWithIdentitiesAndFreshness(): void {
       ['node_bug_sig_mismatch', 'devon@acme.dev', 'checkout-ledger', 'sess_devon_01'],
       ['node_cmd_migrate', 'maya@acme.dev', 'checkout-ledger', 'sess_maya_03'],
       ['node_cmd_test_replay', 'devon@acme.dev', 'checkout-ledger', 'sess_devon_02'],
-      ['node_run_antigravity_tx', 'maya@acme.dev', 'checkout-ledger', 'sess_maya_02'],
+      ['node_run_claude_tx', 'maya@acme.dev', 'checkout-ledger', 'sess_maya_02'],
       ['node_run_claude_tests', 'devon@acme.dev', 'checkout-ledger', 'sess_devon_02'],
     ];
     const updateNodeIdentity = db.prepare(
@@ -667,6 +756,22 @@ function seedInitialProjectIfEmpty(): void {
     return;
   }
 
+  // Fresh installs start with a clean, immediately workable empty workspace.
+  // Set ANCHORGRAPH_SEED_DEMO=true to populate the optional sample graph.
+  if (process.env.ANCHORGRAPH_SEED_DEMO !== 'true') {
+    db.prepare(
+      'INSERT INTO projects (id, name, repo_slug, domain, description, created_at) VALUES (?, ?, ?, ?, ?, ?)'
+    ).run(
+      'proj_default',
+      'My Workspace',
+      'workspace/default',
+      'engineering',
+      'Clean persistent graph memory workspace ready for your AI agents, MCP clients, and sessions.',
+      new Date().toISOString()
+    );
+    return;
+  }
+
   const projectId = 'proj_checkout_ledger';
   const baseTime = new Date(Date.now() - 1000 * 60 * 60 * 18).getTime();
   const ts = (offsetMin: number) => new Date(baseTime + offsetMin * 60_000).toISOString();
@@ -713,7 +818,7 @@ function seedInitialProjectIfEmpty(): void {
         'Append-only ledger table enforcing balanced debit/credit postings per payment intent.',
         'All monetary mutations must write paired debit and credit rows in integer minor units (cents). Direct balance UPDATE statements are forbidden.',
         null,
-        'Google Antigravity',
+        'Claude Code',
         SHARED_USER_SCOPE,
         'sess_arch_01',
         'current',
@@ -728,7 +833,7 @@ function seedInitialProjectIfEmpty(): void {
         'Signature-verified webhook ingress queuing payment_intent.succeeded and charge.refunded events.',
         'Webhook route bypasses express.json() so raw Buffer bytes remain intact for HMAC verification before enqueueing idempotent ledger jobs.',
         null,
-        'Google Antigravity',
+        'Claude Code',
         SHARED_USER_SCOPE,
         'sess_arch_01',
         'current',
@@ -758,7 +863,7 @@ function seedInitialProjectIfEmpty(): void {
         'Use pg_advisory_xact_lock(hashtext(idempotency_key)) inside ledger transactions instead of Redis mutex.',
         'Eliminates cross-store lock expiration races when Stripe retries a webhook while a slow DB commit is still in flight. Keep lock lifetime strictly bound to the DB transaction.',
         null,
-        'Google Antigravity',
+        'Claude Code',
         SHARED_USER_SCOPE,
         'sess_maya_02',
         'current',
@@ -788,7 +893,7 @@ function seedInitialProjectIfEmpty(): void {
         'Core posting engine executing paired debit/credit inserts with advisory transaction locks.',
         'Exports postLedgerEntry() and reverseLedgerEntry(). Enforces SUM(debit) == SUM(credit) before commit.',
         'src/billing/ledger.ts',
-        'Google Antigravity',
+        'Claude Code',
         'maya@acme.dev',
         'sess_maya_02',
         'current',
@@ -818,7 +923,7 @@ function seedInitialProjectIfEmpty(): void {
         'Verifies Stripe-Signature header and dispatches payment events into ledger posting.',
         'Maps payment_intent.succeeded and charge.refunded to postLedgerEntry() using event.id as the idempotency key.',
         'src/routes/stripeWebhook.ts',
-        'Google Antigravity',
+        'Claude Code',
         'maya@acme.dev',
         'sess_maya_02',
         'current',
@@ -833,7 +938,7 @@ function seedInitialProjectIfEmpty(): void {
         'Creates ledger_entries table with unique constraint on (idempotency_key, entry_side).',
         'Adds BIGINT amount_minor column, CHECK (amount_minor > 0), and partial index on created_at for reconciliation scans.',
         'migrations/0014_ledger_entries.sql',
-        'Google Antigravity',
+        'Claude Code',
         'maya@acme.dev',
         'sess_maya_02',
         'current',
@@ -848,7 +953,7 @@ function seedInitialProjectIfEmpty(): void {
         'Simultaneous Stripe webhook retries passed the SELECT exists check before either transaction committed.',
         'Root cause: READ COMMITTED isolation allowed two parallel workers to both observe zero rows for event_id and insert duplicate postings. Resolved via pg_advisory_xact_lock + unique composite index.',
         'src/billing/ledger.ts',
-        'Google Antigravity',
+        'Claude Code',
         'maya@acme.dev',
         'sess_maya_02',
         'current',
@@ -902,13 +1007,13 @@ function seedInitialProjectIfEmpty(): void {
         240,
       ],
       [
-        'node_run_antigravity_tx',
+        'node_run_claude_tx',
         'agent_run',
-        'Antigravity: Serialize Ledger Postings',
+        'Cursor: Serialize Ledger Postings',
         'Refactored postLedgerEntry() to acquire pg_advisory_xact_lock and enforce integer minor units.',
         'Modified src/billing/ledger.ts and migrations/0014_ledger_entries.sql. Verified zero regressions across existing refund handlers.',
         'src/billing/ledger.ts',
-        'Google Antigravity',
+        'Claude Code',
         'maya@acme.dev',
         'sess_maya_02',
         'current',
@@ -994,9 +1099,9 @@ function seedInitialProjectIfEmpty(): void {
       ['edge_05', 'node_file_webhook_route', 'node_arch_webhook', 'REFERENCES', 'Primary HTTP handler for incoming Stripe webhooks', 156],
       ['edge_06', 'node_file_webhook_route', 'node_file_ledger', 'DEPENDS_ON', 'Invokes postLedgerEntry on verified payment events', 157],
       ['edge_07', 'node_file_webhook_route', 'node_file_rawbody', 'DEPENDS_ON', 'Requires intact Buffer bytes for Stripe HMAC signature check', 158],
-      ['edge_08', 'node_run_antigravity_tx', 'node_file_ledger', 'MODIFIES', 'Added advisory lock acquisition and balanced-pair check', 121],
-      ['edge_09', 'node_run_antigravity_tx', 'node_file_migration', 'MODIFIES', 'Added unique (idempotency_key, entry_side) index', 122],
-      ['edge_10', 'node_run_antigravity_tx', 'node_bug_double_charge', 'FIXES', 'Eliminated READ COMMITTED race condition on concurrent retries', 123],
+      ['edge_08', 'node_run_claude_tx', 'node_file_ledger', 'MODIFIES', 'Added advisory lock acquisition and balanced-pair check', 121],
+      ['edge_09', 'node_run_claude_tx', 'node_file_migration', 'MODIFIES', 'Added unique (idempotency_key, entry_side) index', 122],
+      ['edge_10', 'node_run_claude_tx', 'node_bug_double_charge', 'FIXES', 'Eliminated READ COMMITTED race condition on concurrent retries', 123],
       ['edge_11', 'node_dec_advisory_lock', 'node_bug_double_charge', 'FIXES', 'Replaces non-atomic pre-check with transaction-scoped advisory lock', 100],
       ['edge_12', 'node_file_rawbody', 'node_bug_sig_mismatch', 'FIXES', 'Captures raw body buffer before express.json middleware runs', 142],
       ['edge_13', 'node_cmd_migrate', 'node_file_migration', 'EXECUTES', 'Applies 0014_ledger_entries.sql to staging database', 166],
@@ -1016,7 +1121,7 @@ function seedInitialProjectIfEmpty(): void {
     > = [
       [
         'int_01',
-        'Google Antigravity',
+        'Claude Code',
         'maya@acme.dev',
         'sess_maya_02',
         'error',
@@ -1029,7 +1134,7 @@ function seedInitialProjectIfEmpty(): void {
       ],
       [
         'int_02',
-        'Google Antigravity',
+        'Claude Code',
         SHARED_USER_SCOPE,
         'sess_maya_02',
         'decision',
@@ -1042,14 +1147,14 @@ function seedInitialProjectIfEmpty(): void {
       ],
       [
         'int_03',
-        'Google Antigravity',
+        'Claude Code',
         'maya@acme.dev',
         'sess_maya_02',
         'agent_result',
         'Refactor src/billing/ledger.ts and add migration 0014_ledger_entries.sql with advisory locks and BIGINT cents.',
         'Updated postLedgerEntry() to open BEGIN, call SELECT pg_advisory_xact_lock(hashtext($1)), check existing rows, insert balanced debit/credit BIGINT pairs, and commit. Created migrations/0014_ledger_entries.sql.',
         'Implemented transaction-scoped advisory locking in src/billing/ledger.ts and created migration 0014_ledger_entries.sql.',
-        ['node_run_antigravity_tx', 'node_file_ledger', 'node_file_migration', 'node_dec_minor_units'],
+        ['node_run_claude_tx', 'node_file_ledger', 'node_file_migration', 'node_dec_minor_units'],
         [],
         120,
       ],
@@ -1113,8 +1218,8 @@ function seedInitialProjectIfEmpty(): void {
     }
 
     const mcpLogs: Array<[string, string, string | null, string, string, string, string, number, string, number]> = [
-      ['mcp_01', 'initialize', null, 'google-antigravity', 'maya@acme.dev', 'sess_maya_02', 'ok', 4, '{"protocolVersion":"2025-03-26","clientInfo":{"name":"google-antigravity"}}', 80],
-      ['mcp_02', 'tools/call', 'log_interaction', 'google-antigravity', 'maya@acme.dev', 'sess_maya_02', 'ok', 590, '{"userId":"maya@acme.dev","kind":"agent_result","superseded":1}', 121],
+      ['mcp_01', 'initialize', null, 'cursor', 'maya@acme.dev', 'sess_maya_02', 'ok', 4, '{"protocolVersion":"2025-03-26","clientInfo":{"name":"cursor"}}', 80],
+      ['mcp_02', 'tools/call', 'log_interaction', 'cursor', 'maya@acme.dev', 'sess_maya_02', 'ok', 590, '{"userId":"maya@acme.dev","kind":"agent_result","superseded":1}', 121],
       ['mcp_03', 'tools/call', 'assemble_context', 'claude-code', 'devon@acme.dev', 'sess_devon_02', 'ok', 14, '{"userId":"devon@acme.dev","tokenBudget":900,"query":"webhook signature replay"}', 220],
       ['mcp_04', 'tools/call', 'assemble_context', 'cline', 'devon@acme.dev', 'sess_devon_03', 'ok', 11, '{"userId":"devon@acme.dev","tokenBudget":600,"query":"minor unit proration"}', 255],
     ];
@@ -1195,6 +1300,9 @@ export function createProject(input: {
 export function createProjectFromTemplate(domainInput: string): Project | null {
   const tpl = getIndustryTemplate(domainInput);
   if (!tpl) return null;
+  if (tpl.domain === 'healthcare' || tpl.domain === 'defense') {
+    return null;
+  }
 
   const projectId = makeId('proj');
   const now = new Date().toISOString();
@@ -1411,6 +1519,14 @@ export function getProjectSavingsSummary(projectId: string): SavingsSummary {
     saved_sum: number;
   };
 
+  const extAgg = db
+    .prepare(
+      `SELECT COALESCE(SUM(extraction_tokens_used), 0) AS ext_sum
+       FROM interactions
+       WHERE project_id = ?`
+    )
+    .get(projectId) as { ext_sum: number };
+
   const avgReductionPercent =
     agg.full_sum > 0 ? Math.min(99, Math.round((agg.saved_sum / agg.full_sum) * 100)) : 0;
 
@@ -1419,9 +1535,239 @@ export function getProjectSavingsSummary(projectId: string): SavingsSummary {
     totalFullTokens: agg.full_sum,
     totalAssembledTokens: agg.assembled_sum,
     totalTokensSaved: agg.saved_sum,
+    totalExtractionTokensSpent: extAgg.ext_sum,
+    netTokensSaved: agg.saved_sum - extAgg.ext_sum,
     avgReductionPercent,
     currentHistoryTokens: getProjectFullHistoryTokens(projectId),
+    tokenizer: TOKENIZER_NAME,
+    retrievalMethod: RETRIEVAL_ENGINE_NAME,
   };
+}
+
+export function recordAuditEvent(input: {
+  projectId: string;
+  actorUserId: string;
+  action: AuditAction;
+  targetNodeId?: string | null;
+  targetUserId?: string | null;
+  oldValue?: string;
+  newValue?: string;
+  reason?: string;
+}): AuditEvent {
+  const id = makeId('aud');
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO audit_events
+      (id, project_id, actor_user_id, action, target_node_id, target_user_id, old_value, new_value, reason, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    input.projectId,
+    input.actorUserId.slice(0, 80),
+    input.action,
+    input.targetNodeId ?? null,
+    input.targetUserId ?? null,
+    (input.oldValue ?? '').slice(0, 500),
+    (input.newValue ?? '').slice(0, 500),
+    (input.reason ?? '').slice(0, 400),
+    now
+  );
+  const row = db.prepare('SELECT * FROM audit_events WHERE id = ?').get(id) as AuditEventRow;
+  return mapAuditEvent(row);
+}
+
+export function getProjectAuditEvents(projectId: string, limit = 100): AuditEvent[] {
+  const rows = db
+    .prepare('SELECT * FROM audit_events WHERE project_id = ? ORDER BY created_at DESC LIMIT ?')
+    .all(projectId, limit) as AuditEventRow[];
+  return rows.map(mapAuditEvent);
+}
+
+function computeWorkspaceFileHash(filePath: string | null): {
+  fileHash: string | null;
+  fileSyncStatus: FileSyncStatus;
+  lastSyncedAt: string | null;
+} {
+  if (!filePath || !filePath.trim()) {
+    return { fileHash: null, fileSyncStatus: 'untracked', lastSyncedAt: null };
+  }
+  const baseDir = path.resolve(process.cwd());
+  const cleaned = filePath.trim().replace(/^\/+/, '');
+  const resolved = path.resolve(baseDir, cleaned);
+  // Strict path confinement check to prevent directory traversal
+  if (!resolved.startsWith(baseDir + path.sep)) {
+    return { fileHash: null, fileSyncStatus: 'untracked', lastSyncedAt: null };
+  }
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) {
+      return { fileHash: null, fileSyncStatus: 'untracked', lastSyncedAt: null };
+    }
+    const content = fs.readFileSync(resolved);
+    const hash = crypto.createHash('sha256').update(content).digest('hex').slice(0, 16);
+    return {
+      fileHash: hash,
+      fileSyncStatus: 'synced',
+      lastSyncedAt: new Date().toISOString(),
+    };
+  } catch {
+    return { fileHash: null, fileSyncStatus: 'untracked', lastSyncedAt: null };
+  }
+}
+
+export function checkFileNodeSync(projectId: string, nodeId: string): GraphNode | null {
+  const existing = db
+    .prepare('SELECT * FROM nodes WHERE id = ? AND project_id = ?')
+    .get(nodeId, projectId) as NodeRow | undefined;
+  if (!existing) return null;
+
+  const now = new Date().toISOString();
+  if (!existing.file_path) {
+    db.prepare('UPDATE nodes SET file_sync_status = ?, last_synced_at = ? WHERE id = ?').run(
+      'untracked',
+      now,
+      nodeId
+    );
+    return mapNode(db.prepare('SELECT * FROM nodes WHERE id = ?').get(nodeId) as NodeRow);
+  }
+
+  const probe = computeWorkspaceFileHash(existing.file_path);
+  let nextStatus: FileSyncStatus = 'untracked';
+  let nextHash = existing.file_hash ?? null;
+
+  if (probe.fileHash) {
+    if (!existing.file_hash) {
+      nextHash = probe.fileHash;
+      nextStatus = 'synced';
+    } else if (existing.file_hash === probe.fileHash) {
+      nextStatus = 'synced';
+    } else {
+      nextStatus = 'stale';
+    }
+  } else {
+    nextStatus = existing.file_hash ? 'missing' : 'untracked';
+  }
+
+  db.prepare(
+    'UPDATE nodes SET file_hash = ?, file_sync_status = ?, last_synced_at = ?, updated_at = ? WHERE id = ?'
+  ).run(nextHash, nextStatus, now, now, nodeId);
+
+  return mapNode(db.prepare('SELECT * FROM nodes WHERE id = ?').get(nodeId) as NodeRow);
+}
+
+export function hardDeleteIdentityData(params: {
+  projectId: string;
+  targetUserId: string;
+  actorUserId: string;
+  reason: string;
+}): { deletedNodes: number; deletedInteractions: number; revokedTokens: number } {
+  const cleanTarget = params.targetUserId.trim();
+  let deletedNodes = 0;
+  let deletedInteractions = 0;
+  let revokedTokens = 0;
+
+  const tx = db.transaction(() => {
+    const nodeIds = (
+      db
+        .prepare('SELECT id FROM nodes WHERE project_id = ? AND user_id = ?')
+        .all(params.projectId, cleanTarget) as Array<{ id: string }>
+    ).map((r) => r.id);
+
+    for (const id of nodeIds) {
+      removeNodeSearchIndexes(id);
+    }
+
+    deletedNodes = db
+      .prepare('DELETE FROM nodes WHERE project_id = ? AND user_id = ?')
+      .run(params.projectId, cleanTarget).changes;
+
+    deletedInteractions = db
+      .prepare('DELETE FROM interactions WHERE project_id = ? AND user_id = ?')
+      .run(params.projectId, cleanTarget).changes;
+
+    db.prepare('DELETE FROM mcp_logs WHERE project_id = ? AND user_id = ?').run(
+      params.projectId,
+      cleanTarget
+    );
+    db.prepare('DELETE FROM savings_events WHERE project_id = ? AND user_id = ?').run(
+      params.projectId,
+      cleanTarget
+    );
+
+    const now = new Date().toISOString();
+    revokedTokens = db
+      .prepare('UPDATE api_tokens SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL')
+      .run(now, cleanTarget).changes;
+
+    recordAuditEvent({
+      projectId: params.projectId,
+      actorUserId: params.actorUserId,
+      action: 'HARD_DELETE_IDENTITY',
+      targetUserId: cleanTarget,
+      oldValue: `${deletedNodes} nodes, ${deletedInteractions} interactions, ${revokedTokens} active tokens`,
+      newValue: '0 records (hard deleted & tokens revoked)',
+      reason: params.reason || 'Identity erasure request',
+    });
+  });
+
+  tx();
+  return { deletedNodes, deletedInteractions, revokedTokens };
+}
+
+export function purgeExpiredMemories(params: {
+  projectId: string;
+  olderThanDays: number;
+  includeSupersededOnly?: boolean;
+  actorUserId: string;
+  reason: string;
+}): { deletedNodes: number; deletedInteractions: number } {
+  const days = Math.max(1, Math.min(3650, Math.round(params.olderThanDays)));
+  const cutoffIso = new Date(Date.now() - days * 86_400_000).toISOString();
+  const supersededOnly = params.includeSupersededOnly !== false;
+  let deletedNodes = 0;
+  let deletedInteractions = 0;
+
+  const tx = db.transaction(() => {
+    const expiredIds = (
+      db
+        .prepare(
+          supersededOnly
+            ? "SELECT id FROM nodes WHERE project_id = ? AND pinned = 0 AND status = 'superseded' AND updated_at < ?"
+            : 'SELECT id FROM nodes WHERE project_id = ? AND pinned = 0 AND updated_at < ?'
+        )
+        .all(params.projectId, cutoffIso) as Array<{ id: string }>
+    ).map((r) => r.id);
+
+    for (const id of expiredIds) {
+      removeNodeSearchIndexes(id);
+    }
+
+    deletedNodes = db
+      .prepare(
+        supersededOnly
+          ? "DELETE FROM nodes WHERE project_id = ? AND pinned = 0 AND status = 'superseded' AND updated_at < ?"
+          : 'DELETE FROM nodes WHERE project_id = ? AND pinned = 0 AND updated_at < ?'
+      )
+      .run(params.projectId, cutoffIso).changes;
+
+    deletedInteractions = supersededOnly
+      ? 0
+      : db
+          .prepare('DELETE FROM interactions WHERE project_id = ? AND created_at < ?')
+          .run(params.projectId, cutoffIso).changes;
+
+    recordAuditEvent({
+      projectId: params.projectId,
+      actorUserId: params.actorUserId,
+      action: 'RETENTION_PURGE',
+      oldValue: `Cutoff: >${days} days (${cutoffIso.slice(0, 10)}), supersededOnly=${supersededOnly}`,
+      newValue: `Purged ${deletedNodes} non-pinned nodes, ${deletedInteractions} interactions`,
+      reason: params.reason || `Retention policy purge (>${days} days)`,
+    });
+  });
+
+  tx();
+  return { deletedNodes, deletedInteractions };
 }
 
 export function createNode(input: {
@@ -1442,10 +1788,13 @@ export function createNode(input: {
   const now = new Date().toISOString();
   const type = normalizeNodeType(input.type);
   const status = normalizeStatus(input.status ?? 'current');
+  const cleanPath = input.filePath ? input.filePath.trim().slice(0, 300) : null;
+  const syncInfo = type === 'file' ? computeWorkspaceFileHash(cleanPath) : { fileHash: null, fileSyncStatus: 'untracked' as FileSyncStatus, lastSyncedAt: null };
+
   db.prepare(
     `INSERT INTO nodes
-      (id, project_id, type, label, summary, details, file_path, agent_source, user_id, app_id, session_id, status, superseded_by, valid_until, pinned, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, project_id, type, label, summary, details, file_path, file_hash, last_synced_at, file_sync_status, agent_source, user_id, app_id, session_id, status, superseded_by, valid_until, pinned, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.projectId,
@@ -1453,7 +1802,10 @@ export function createNode(input: {
     input.label.trim().slice(0, 140),
     input.summary.trim().slice(0, 500),
     (input.details ?? '').trim().slice(0, 4000),
-    input.filePath ? input.filePath.trim().slice(0, 300) : null,
+    cleanPath,
+    syncInfo.fileHash,
+    syncInfo.lastSyncedAt,
+    syncInfo.fileSyncStatus,
     (input.agentSource ?? 'user').trim().slice(0, 80),
     (input.userId ?? SHARED_USER_SCOPE).trim().slice(0, 80),
     (input.appId ?? 'workspace').trim().slice(0, 80),
@@ -1485,7 +1837,8 @@ export function updateNode(
     supersededBy: string | null;
     pinned: boolean;
     type: NodeType;
-  }>
+  }>,
+  actorUserId?: string
 ): GraphNode | null {
   const existing = db
     .prepare('SELECT * FROM nodes WHERE id = ? AND project_id = ?')
@@ -1521,6 +1874,19 @@ export function updateNode(
     projectId
   );
 
+  if (existing.status !== 'current' && nextStatus === 'current') {
+    recordAuditEvent({
+      projectId,
+      actorUserId: actorUserId || existing.user_id,
+      action: 'RESTORE',
+      targetNodeId: nodeId,
+      targetUserId: existing.user_id,
+      oldValue: `status=${existing.status} (superseded_by=${existing.superseded_by ?? 'none'})`,
+      newValue: `status=current (${existing.label})`,
+      reason: 'Manually restored superseded fact to current',
+    });
+  }
+
   const updatedRow = db.prepare('SELECT * FROM nodes WHERE id = ?').get(nodeId) as NodeRow;
   const updated = mapNode(updatedRow);
   syncNodeSearchIndexes(updated);
@@ -1532,6 +1898,7 @@ export function supersedeNode(params: {
   oldNodeId: string;
   newNodeId: string;
   reason: string;
+  actorUserId?: string;
 }): GraphNode | null {
   if (params.oldNodeId === params.newNodeId) return null;
   const oldNode = db
@@ -1555,6 +1922,17 @@ export function supersedeNode(params: {
     targetId: params.oldNodeId,
     relation: 'SUPERSEDES',
     rationale: params.reason || 'Superseded by newer verified project fact',
+  });
+
+  recordAuditEvent({
+    projectId: params.projectId,
+    actorUserId: params.actorUserId || newNode.user_id || SHARED_USER_SCOPE,
+    action: 'SUPERSEDE',
+    targetNodeId: params.oldNodeId,
+    targetUserId: oldNode.user_id,
+    oldValue: `[${oldNode.id}] ${oldNode.label}: ${oldNode.summary}`,
+    newValue: `[${newNode.id}] ${newNode.label}: ${newNode.summary}`,
+    reason: params.reason || 'Superseded by newer verified project fact',
   });
 
   const updated = db.prepare('SELECT * FROM nodes WHERE id = ?').get(params.oldNodeId) as NodeRow;
@@ -1631,13 +2009,14 @@ export function createInteraction(input: {
   summary: string;
   extractedNodeIds: string[];
   supersededNodeIds?: string[];
+  extractionTokensUsed?: number;
 }): InteractionRecord {
   const id = makeId('int');
   const now = new Date().toISOString();
   db.prepare(
     `INSERT INTO interactions
-      (id, project_id, agent_name, user_id, app_id, session_id, kind, command_or_prompt, raw_output, summary, extracted_node_ids, superseded_node_ids, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, project_id, agent_name, user_id, app_id, session_id, kind, command_or_prompt, raw_output, summary, extracted_node_ids, superseded_node_ids, extraction_tokens_used, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.projectId,
@@ -1651,6 +2030,7 @@ export function createInteraction(input: {
     input.summary.trim().slice(0, 1000),
     JSON.stringify(input.extractedNodeIds),
     JSON.stringify(input.supersededNodeIds ?? []),
+    Math.max(0, Math.round(input.extractionTokensUsed ?? 0)),
     now
   );
 
@@ -1733,19 +2113,35 @@ export function assembleScopedContext(params: {
 
   let excludedSupersededCount = 0;
   let excludedOtherUserCount = 0;
+  const excludedItems: ExcludedMemoryItem[] = [];
 
   const eligibleNodes = allNodes.filter((node) => {
-    if (!includeSuperseded && node.status !== 'current') {
-      excludedSupersededCount += 1;
-      return false;
-    }
+    // Always enforce identity isolation FIRST so other users' superseded nodes never leak metadata
     if (requestedUser !== 'all' && requestedUser !== '') {
       const matchesUser = node.userId === requestedUser;
       const matchesShared = includeShared && node.userId === SHARED_USER_SCOPE;
       if (!matchesUser && !matchesShared) {
         excludedOtherUserCount += 1;
+        excludedItems.push({
+          nodeId: `redacted_${excludedOtherUserCount}`,
+          label: '[Redacted — other user scope]',
+          userId: 'other-user',
+          status: 'current',
+          reason: 'other_user',
+        });
         return false;
       }
+    }
+    if (!includeSuperseded && node.status !== 'current') {
+      excludedSupersededCount += 1;
+      excludedItems.push({
+        nodeId: node.id,
+        label: node.label,
+        userId: node.userId,
+        status: node.status,
+        reason: 'superseded',
+      });
+      return false;
     }
     return true;
   });
@@ -1830,11 +2226,11 @@ export function assembleScopedContext(params: {
       reasons.add('FTS5 BM25');
     }
 
-    // Stream 2 signal: Semantic Vector Cosine Similarity
+    // Stream 2 signal: 128-dim FNV-1a trigram feature-hash cosine similarity (lexical, non-neural)
     const vecSim = vectorScores.get(node.id) ?? 0;
     if (vecSim >= 0.18) {
       score += vecSim * 14;
-      reasons.add(`Vector cosine (${vecSim.toFixed(2)})`);
+      reasons.add(`Trigram hash cosine (${vecSim.toFixed(2)})`);
     }
 
     // Stream 3 signal: Exact entity / file path & symbol matches
@@ -1931,6 +2327,13 @@ export function assembleScopedContext(params: {
       packedLines.push(candidate.formattedLine);
     } else {
       excludedOverBudgetCount += 1;
+      excludedItems.push({
+        nodeId: candidate.node.id,
+        label: candidate.node.label,
+        userId: candidate.node.userId,
+        status: candidate.node.status,
+        reason: 'over_budget',
+      });
     }
   }
 
@@ -1962,14 +2365,14 @@ export function assembleScopedContext(params: {
 
   const scopeHeader =
     requestedUser === 'all'
-      ? 'All Identities'
+      ? 'Admin Cross-Scope Audit (All Identities)'
       : includeShared
         ? `${requestedUser} + org-shared`
         : `${requestedUser} (strict private scope)`;
 
   const packetSections = [
     `# AnchorGraph Context Packet`,
-    `Scope: ${scopeHeader} | Current Facts Only: ${!includeSuperseded ? 'Yes' : 'No'} | Budget: ${tokenBudget} tokens`,
+    `Scope: ${scopeHeader} | Current Facts Only: ${!includeSuperseded ? 'Yes' : 'No'} | Budget: ${tokenBudget} tok (${TOKENIZER_NAME})`,
     `Request: ${params.query || 'Active workspace state'}`,
     '',
     '## Relevant Current Memories',
@@ -2017,10 +2420,12 @@ export function assembleScopedContext(params: {
       excludedSupersededCount,
       excludedOtherUserCount,
       excludedOverBudgetCount,
-      retrievalEngine: 'hybrid-fts5-vector-graph',
+      retrievalEngine: RETRIEVAL_ENGINE_NAME,
+      tokenizer: TOKENIZER_NAME,
       latencyMs: Math.max(1, Date.now() - startedAt),
     },
     items: packed,
+    excludedItems: excludedItems.slice(0, 40),
     edges: packedEdges,
     recentInteractions: scopedInteractions,
     promptPacket,

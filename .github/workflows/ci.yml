@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    name: Typecheck, Build & Benchmark
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npm run lint
+
+      - name: Production Vite build
+        run: npm run build
+
+      - name: Run 25-question fixed-seed eval suite
+        run: npm run eval
+
+      - name: Run retrieval & isolation benchmark
+        run: npm run benchmark
+
+      - name: Verify Python SDK syntax
+        run: python3 -m py_compile sdks/python/anchorgraph/__init__.py sdks/python/anchorgraph/client.py

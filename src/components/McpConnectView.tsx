@@ -1,156 +1,63 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, Cpu, Download, Play, Terminal } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Cpu,
+  Download,
+  KeyRound,
+  Loader2,
+  Play,
+  Plus,
+  Terminal,
+  Trash2,
+} from 'lucide-react';
 import { api } from '../lib/api';
 import { formatTimestamp } from '../lib/graphMeta';
-import type { LlmProviderStatus, McpAuditLog, Project } from '../types';
+import type {
+  ApiTokenSummary,
+  LlmProviderStatus,
+  McpAuditLog,
+  Project,
+  UserRole,
+} from '../types';
 
 interface McpConnectViewProps {
   project: Project;
-  users: string[];
-  activeUserScope: string;
+  authenticatedUserId: string;
+  isAdmin: boolean;
   mcpLogs: McpAuditLog[];
   onRefreshGraph: () => Promise<void>;
 }
 
-type ClientId =
-  | 'antigravity'
-  | 'hermes'
-  | 'openclaw'
-  | 'claude'
-  | 'opencode'
-  | 'muse'
-  | 'grok'
-  | 'pi'
-  | 'chatgpt'
-  | 'langgraph'
-  | 'crewai'
-  | 'custom'
-  | 'kilocode'
-  | 'cursor'
-  | 'codex'
-  | 'windsurf'
-  | 'cline'
-  | 'zed'
-  | 't3code'
-  | 'replit'
-  | 'bolt'
-  | 'lovable';
+type VerifiedClientId = 'claude' | 'cursor' | 'windsurf' | 'cline' | 'custom';
 
 interface AgentConnectorMeta {
-  id: ClientId;
+  id: VerifiedClientId;
   name: string;
-  transport:
-    | 'MCP HTTP'
-    | 'MCP YAML'
-    | 'MCP Stdio/HTTP'
-    | 'MCP TOML'
-    | 'xAI Remote MCP'
-    | 'Pi Extension'
-    | 'ChatGPT MCP / Action'
-    | 'Python StateGraph'
-    | 'CrewAI Tool / MCP'
-    | 'REST + MCP SDK'
-    | 'REST + Prompt API';
+  transport: string;
   fileHint: string;
   cliHint: string;
   note: string;
-  buildConfig: (mcpUrl: string, apiBase: string, projectId: string, userId: string) => string;
+  buildConfig: (mcpUrl: string, apiBase: string, projectId: string) => string;
 }
 
-const AGENT_CONNECTORS: AgentConnectorMeta[] = [
-  {
-    id: 'antigravity',
-    name: 'Google Antigravity',
-    transport: 'MCP HTTP',
-    fileHint: '~/.gemini/antigravity/mcp_config.json',
-    cliHint: 'node scripts/install-agent.mjs --agent antigravity',
-    note: 'Add to Antigravity MCP Servers settings. Antigravity calls assemble_context before edits and log_interaction after confirmed outcomes.',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
-      JSON.stringify(
-        {
-          mcpServers: {
-            anchorgraph: {
-              serverUrl: mcpUrl,
-              headers: {
-                'X-MCP-Client': 'google-antigravity',
-                'X-AnchorGraph-User': userId,
-              },
-            },
-          },
-        },
-        null,
-        2
-      ),
-  },
-  {
-    id: 'hermes',
-    name: 'Hermes',
-    transport: 'MCP YAML',
-    fileHint: '~/.hermes/config.yaml',
-    cliHint: 'node scripts/install-agent.mjs --agent hermes',
-    note: 'Add under mcp_servers in ~/.hermes/config.yaml for Nous Hermes Agent. Supports native Streamable HTTP or the local stdio bridge.',
-    buildConfig: (mcpUrl, _api, _pid, userId) => `# ~/.hermes/config.yaml (Streamable HTTP MCP)
-mcp_servers:
-  anchorgraph:
-    url: "${mcpUrl}"
-    headers:
-      X-MCP-Client: "hermes-agent"
-      X-AnchorGraph-User: "${userId}"
-
-# Optional stdio fallback (after downloading anchorgraph-mcp-bridge.mjs):
-# mcp_servers:
-#   anchorgraph:
-#     command: "node"
-#     args: ["./anchorgraph-mcp-bridge.mjs"]
-#     env:
-#       ANCHORGRAPH_URL: "${mcpUrl}"
-#       ANCHORGRAPH_CLIENT: "hermes-agent"
-#       ANCHORGRAPH_USER: "${userId}"`,
-  },
-  {
-    id: 'openclaw',
-    name: 'OpenClaw',
-    transport: 'MCP Stdio/HTTP',
-    fileHint: '~/.openclaw/openclaw.json · mcporter',
-    cliHint: 'node scripts/install-agent.mjs --agent openclaw',
-    note: 'Register AnchorGraph as an OpenClaw MCP server via mcporter or ~/.openclaw/openclaw.json so every OpenClaw channel shares isolated permanent memory.',
-    buildConfig: (mcpUrl, _api, _pid, userId) => `# Option 1: Register via OpenClaw / mcporter CLI
-mcporter config add anchorgraph \\
-  --url "${mcpUrl}" \\
-  --header "X-MCP-Client: openclaw" \\
-  --header "X-AnchorGraph-User: ${userId}"
-
-# Option 2: ~/.openclaw/openclaw.json (mcpServers block)
-${JSON.stringify(
-  {
-    mcpServers: {
-      anchorgraph: {
-        transport: 'streamable-http',
-        url: mcpUrl,
-        headers: {
-          'X-MCP-Client': 'openclaw',
-          'X-AnchorGraph-User': userId,
-        },
-      },
-    },
-  },
-  null,
-  2
-)}`,
-  },
+const VERIFIED_CONNECTORS: AgentConnectorMeta[] = [
   {
     id: 'claude',
     name: 'Claude Code',
-    transport: 'MCP Stdio/HTTP',
+    transport: 'Streamable HTTP MCP + PostToolUse Hook',
     fileHint: '.mcp.json or claude mcp add',
     cliHint: 'node scripts/install-agent.mjs --agent claude-code',
-    note: 'Run the CLI command in your project root, or commit .mcp.json so every developer scopes memory via their own user ID.',
-    buildConfig: (mcpUrl, _api, _pid, userId) => `# Option 1: Claude Code CLI (HTTP transport)
+    note: 'Verified end-to-end with Streamable HTTP MCP and optional PostToolUse auto-capture hook. Identity is derived strictly from your Bearer token on the server.',
+    buildConfig: (mcpUrl) => `# Option 1: Claude Code CLI (Streamable HTTP)
+export ANCHORGRAPH_TOKEN="ag_tok_your_scoped_token"
 claude mcp add --transport http anchorgraph "${mcpUrl}" \\
-  --header "X-MCP-Client: claude-code" \\
-  --header "X-AnchorGraph-User: ${userId}"
+  --header "Authorization: Bearer \${ANCHORGRAPH_TOKEN}" \\
+  --header "X-MCP-Client: claude-code"
 
-# Option 2: .mcp.json (stdio bridge)
+# Option 2: .mcp.json (local stdio bridge)
 ${JSON.stringify(
   {
     mcpServers: {
@@ -159,8 +66,8 @@ ${JSON.stringify(
         args: ['./anchorgraph-mcp-bridge.mjs'],
         env: {
           ANCHORGRAPH_URL: mcpUrl,
+          ANCHORGRAPH_TOKEN: '${ANCHORGRAPH_TOKEN}',
           ANCHORGRAPH_CLIENT: 'claude-code',
-          ANCHORGRAPH_USER: userId,
         },
       },
     },
@@ -170,322 +77,21 @@ ${JSON.stringify(
 )}`,
   },
   {
-    id: 'opencode',
-    name: 'OpenCode',
-    transport: 'MCP HTTP',
-    fileHint: 'opencode.json (project root or ~/.config/opencode/)',
-    cliHint: 'node scripts/install-agent.mjs --agent opencode',
-    note: 'Drop into opencode.json at your repository root or ~/.config/opencode/opencode.json to connect OpenCode via remote MCP.',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
-      JSON.stringify(
-        {
-          $schema: 'https://opencode.ai/config.json',
-          mcp: {
-            anchorgraph: {
-              type: 'remote',
-              url: mcpUrl,
-              enabled: true,
-              headers: {
-                'X-MCP-Client': 'opencode',
-                'X-AnchorGraph-User': userId,
-              },
-            },
-          },
-        },
-        null,
-        2
-      ),
-  },
-  {
-    id: 'muse',
-    name: 'Muse AI / Muse Code',
-    transport: 'MCP Stdio/HTTP',
-    fileHint: '.muse/mcp.json or Muse MCP Settings',
-    cliHint: 'node scripts/install-agent.mjs --agent muse',
-    note: 'Connect Muse AI Agent / Muse Code using Streamable HTTP MCP (or the downloaded Node stdio bridge if running local-only).',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
-      JSON.stringify(
-        {
-          mcpServers: {
-            anchorgraph: {
-              transport: 'http',
-              url: mcpUrl,
-              headers: {
-                'X-MCP-Client': 'muse-code',
-                'X-AnchorGraph-User': userId,
-              },
-            },
-          },
-        },
-        null,
-        2
-      ),
-  },
-  {
-    id: 'grok',
-    name: 'Grok',
-    transport: 'xAI Remote MCP',
-    fileHint: 'xAI Responses API / Grok CLI MCP tool',
-    cliHint: 'node scripts/install-agent.mjs --agent grok',
-    note: 'Attach AnchorGraph to xAI Grok via Remote MCP tools (requires publicly reachable URL or tunnel + MCP_API_TOKEN) or call /assemble before Grok requests.',
-    buildConfig: (mcpUrl, apiBase, projectId, userId) => `// xAI Grok API — Native Remote MCP Tool
-const response = await fetch("https://api.x.ai/v1/responses", {
-  method: "POST",
-  headers: {
-    "Content-Type": "application/json",
-    "Authorization": \`Bearer \${process.env.XAI_API_KEY}\`
-  },
-  body: JSON.stringify({
-    model: "grok-3",
-    input: userPrompt,
-    tools: [
-      {
-        type: "mcp",
-        server_label: "anchorgraph",
-        server_url: "${mcpUrl}",
-        extra_headers: {
-          "X-MCP-Client": "grok",
-          "X-AnchorGraph-User": "${userId}",
-          "Authorization": \`Bearer \${process.env.MCP_API_TOKEN ?? ""}\`
-        }
-      }
-    ]
-  })
-});
-
-// Localhost alternative: fetch "${apiBase}/api/projects/${projectId}/assemble" and prepend promptPacket to Grok system prompt.`,
-  },
-  {
-    id: 'pi',
-    name: 'Pi',
-    transport: 'Pi Extension',
-    fileHint: '~/.pi/agent/extensions/anchorgraph.ts',
-    cliHint: 'node scripts/install-agent.mjs --agent pi',
-    note: 'Drop into ~/.pi/agent/extensions/anchorgraph.ts (or .pi/extensions/) so Pi Coding Agent gains native assemble_context and log_interaction tools.',
-    buildConfig: (_mcpUrl, apiBase, projectId, userId) => `// ~/.pi/agent/extensions/anchorgraph.ts — Pi Coding Agent Extension
-export default function (pi: any) {
-  const BASE = process.env.ANCHORGRAPH_URL || "${apiBase}";
-  const PROJECT_ID = process.env.ANCHORGRAPH_PROJECT || "${projectId}";
-  const USER_ID = process.env.ANCHORGRAPH_USER || "${userId}";
-
-  pi.registerTool({
-    name: "anchorgraph_assemble",
-    label: "Assemble Memory",
-    description: "Fetch a token-budgeted context packet of current facts before coding.",
-    parameters: {
-      type: "object",
-      properties: { query: { type: "string" }, tokenBudget: { type: "number" } },
-      required: ["query"]
-    },
-    async execute(_id: string, params: { query: string; tokenBudget?: number }) {
-      const r = await fetch(\`\${BASE}/api/projects/\${PROJECT_ID}/assemble\`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ query: params.query, userId: USER_ID, includeShared: true, tokenBudget: params.tokenBudget ?? 800 })
-      });
-      const data = await r.json();
-      return { content: [{ type: "text", text: data.promptPacket }] };
-    }
-  });
-
-  pi.registerTool({
-    name: "anchorgraph_remember",
-    label: "Save Memory",
-    description: "Archive a confirmed outcome and supersede stale facts in the graph.",
-    parameters: {
-      type: "object",
-      properties: { commandOrPrompt: { type: "string" }, rawOutput: { type: "string" } },
-      required: ["commandOrPrompt", "rawOutput"]
-    },
-    async execute(_id: string, params: { commandOrPrompt: string; rawOutput: string }) {
-      const r = await fetch(\`\${BASE}/api/projects/\${PROJECT_ID}/interactions\`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ agentName: "Pi", userId: USER_ID, kind: "agent_result", ...params })
-      });
-      const data = await r.json();
-      return { content: [{ type: "text", text: \`Saved \${data.createdNodes?.length ?? 0} nodes.\` }] };
-    }
-  });
-}`,
-  },
-  {
-    id: 'chatgpt',
-    name: 'ChatGPT',
-    transport: 'ChatGPT MCP / Action',
-    fileHint: 'ChatGPT Developer Mode MCP / OpenAI Responses API',
-    cliHint: 'node scripts/install-agent.mjs --agent chatgpt',
-    note: 'Connect ChatGPT (Developer Mode Remote MCP connector or Custom GPT Action) or the OpenAI Responses API to read and update per-user permanent memory.',
-    buildConfig: (mcpUrl, apiBase, projectId, userId) => `// Option 1: ChatGPT Developer Mode / Connectors → Add Remote MCP Server
-// Server URL: ${mcpUrl}
-// Headers: X-MCP-Client: chatgpt, X-AnchorGraph-User: ${userId}
-
-// Option 2: OpenAI Responses API with Remote MCP tool
-import OpenAI from "openai";
-const client = new OpenAI();
-
-const response = await client.responses.create({
-  model: "gpt-4.1",
-  input: userPrompt,
-  tools: [
-    {
-      type: "mcp",
-      server_label: "anchorgraph",
-      server_url: "${mcpUrl}",
-      headers: {
-        "X-MCP-Client": "chatgpt",
-        "X-AnchorGraph-User": "${userId}",
-        "Authorization": \`Bearer \${process.env.MCP_API_TOKEN ?? ""}\`
-      },
-      require_approval: "never"
-    }
-  ]
-});
-
-// Option 3: Custom GPT Action OpenAPI endpoint -> POST ${apiBase}/api/projects/${projectId}/assemble`,
-  },
-  {
-    id: 'langgraph',
-    name: 'LangGraph',
-    transport: 'Python StateGraph',
-    fileHint: 'langgraph_memory_node.py',
-    cliHint: 'node scripts/install-agent.mjs --agent langgraph',
-    note: 'Add a lightweight pre-call retrieve node and post-call commit node to any LangGraph StateGraph to keep state compact across long multi-agent runs.',
-    buildConfig: (_mcpUrl, apiBase, projectId, userId) => `# LangGraph StateGraph Permanent Memory Nodes
-import requests
-
-ANCHORGRAPH = "${apiBase}/api/projects/${projectId}"
-
-def load_memory_node(state: dict) -> dict:
-    res = requests.post(f"{ANCHORGRAPH}/assemble", json={
-        "query": state["task"],
-        "userId": state.get("user_id", "${userId}"),
-        "includeShared": True,
-        "tokenBudget": 800,
-    }, timeout=15).json()
-    return {"memory_packet": res["promptPacket"], "token_metrics": res["metrics"]}
-
-def save_memory_node(state: dict) -> dict:
-    requests.post(f"{ANCHORGRAPH}/interactions", json={
-        "agentName": "LangGraph",
-        "userId": state.get("user_id", "${userId}"),
-        "kind": "agent_result",
-        "commandOrPrompt": state["task"],
-        "rawOutput": state["final_output"],
-    }, timeout=30)
-    return state
-
-# Wire into StateGraph:
-# graph.add_node("load_memory", load_memory_node)
-# graph.add_node("save_memory", save_memory_node)`,
-  },
-  {
-    id: 'crewai',
-    name: 'CrewAI',
-    transport: 'CrewAI Tool / MCP',
-    fileHint: 'crewai_anchorgraph_tools.py',
-    cliHint: 'node scripts/install-agent.mjs --agent crewai',
-    note: 'Attach AnchorGraph directly to CrewAI agents via native MCPServerAdapter or custom BaseTool wrappers so every crew member shares fresh, scoped facts.',
-    buildConfig: (mcpUrl, apiBase, projectId, userId) => `# Option 1: CrewAI Native Streamable HTTP MCP Adapter
-from crewai import Agent
-from crewai_tools import MCPServerAdapter
-
-server_params = {
-    "url": "${mcpUrl}",
-    "transport": "streamable-http",
-    "headers": {
-        "X-MCP-Client": "crewai",
-        "X-AnchorGraph-User": "${userId}",
-    },
-}
-
-with MCPServerAdapter(server_params) as mcp_tools:
-    engineer = Agent(
-        role="Systems Architect",
-        goal="Execute tasks using compact, up-to-date project memory",
-        backstory="Always calls assemble_context before acting and log_interaction after.",
-        tools=mcp_tools,
-    )
-
-# Option 2: Direct REST endpoint for CrewAI custom tools:
-# POST ${apiBase}/api/projects/${projectId}/assemble`,
-  },
-  {
-    id: 'custom',
-    name: 'Custom Harness',
-    transport: 'REST + MCP SDK',
-    fileHint: 'Any TypeScript, Python, Go, or Rust Agent Loop',
-    cliHint: 'node scripts/install-agent.mjs --agent custom-harness',
-    note: 'Wrap any custom agent harness, LangGraph, CrewAI, or internal AI workflow in 2 HTTP calls: /assemble before the model call, /interactions after confirmed actions.',
-    buildConfig: (mcpUrl, apiBase, projectId, userId) => `// Drop-in Memory Wrapper for Any Custom Agent Harness (TS / JS)
-const ANCHORGRAPH = "${apiBase}";
-const PROJECT_ID = "${projectId}";
-
-// 1. Before every LLM call: assemble ONLY current, user-scoped memories within budget
-export async function getMemoryPacket(query: string, userId = "${userId}", tokenBudget = 800) {
-  const res = await fetch(\`\${ANCHORGRAPH}/api/projects/\${PROJECT_ID}/assemble\`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ query, userId, includeShared: true, tokenBudget })
-  });
-  const { promptPacket, metrics } = await res.json();
-  return { promptPacket, metrics };
-}
-
-// 2. After every confirmed agent action: compile into permanent graph & supersede stale facts
-export async function saveAgentOutcome(prompt: string, outcome: string, userId = "${userId}", agentName = "Custom Harness") {
-  await fetch(\`\${ANCHORGRAPH}/api/projects/\${PROJECT_ID}/interactions\`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ agentName, userId, kind: "agent_result", commandOrPrompt: prompt, rawOutput: outcome })
-  });
-}
-
-// Or connect any custom MCP client directly to Streamable HTTP JSON-RPC 2.0:
-// POST ${mcpUrl}  (Headers: X-MCP-Client, X-AnchorGraph-User)`,
-  },
-  {
-    id: 'kilocode',
-    name: 'Kilo Code',
-    transport: 'MCP Stdio/HTTP',
-    fileHint: '.kilocode/mcp.json',
-    cliHint: 'node scripts/install-agent.mjs --agent kilocode',
-    note: 'Place in .kilocode/mcp.json in your workspace root so Kilo Code reads and updates the same identity-scoped graph.',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
-      JSON.stringify(
-        {
-          mcpServers: {
-            anchorgraph: {
-              type: 'streamable-http',
-              url: mcpUrl,
-              headers: {
-                'X-MCP-Client': 'kilocode',
-                'X-AnchorGraph-User': userId,
-              },
-              alwaysAllow: ['assemble_context', 'get_onboarding_brief'],
-            },
-          },
-        },
-        null,
-        2
-      ),
-  },
-  {
     id: 'cursor',
     name: 'Cursor',
-    transport: 'MCP HTTP',
+    transport: 'Streamable HTTP MCP + afterFileEdit Hook',
     fileHint: '.cursor/mcp.json',
     cliHint: 'node scripts/install-agent.mjs --agent cursor',
-    note: 'Add to .cursor/mcp.json (project-scoped) or ~/.cursor/mcp.json (global) so Cursor Composer stays grounded in current facts.',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
+    note: 'Verified with .cursor/mcp.json and optional afterFileEdit hook. Never commit plaintext tokens to git—pass ANCHORGRAPH_TOKEN via environment variables.',
+    buildConfig: (mcpUrl) =>
       JSON.stringify(
         {
           mcpServers: {
             anchorgraph: {
               url: mcpUrl,
               headers: {
+                Authorization: 'Bearer ${env:ANCHORGRAPH_TOKEN}',
                 'X-MCP-Client': 'cursor',
-                'X-AnchorGraph-User': userId,
               },
             },
           },
@@ -493,39 +99,23 @@ export async function saveAgentOutcome(prompt: string, outcome: string, userId =
         null,
         2
       ),
-  },
-  {
-    id: 'codex',
-    name: 'OpenAI Codex',
-    transport: 'MCP TOML',
-    fileHint: '~/.codex/config.toml',
-    cliHint: 'node scripts/install-agent.mjs --agent codex',
-    note: 'Register AnchorGraph in OpenAI Codex CLI config.toml using the downloaded stdio bridge (or native HTTP transport).',
-    buildConfig: (mcpUrl, _api, _pid, userId) => `[mcp_servers.anchorgraph]
-command = "node"
-args = ["./anchorgraph-mcp-bridge.mjs"]
-
-[mcp_servers.anchorgraph.env]
-ANCHORGRAPH_URL = "${mcpUrl}"
-ANCHORGRAPH_CLIENT = "openai-codex"
-ANCHORGRAPH_USER = "${userId}"`,
   },
   {
     id: 'windsurf',
     name: 'Windsurf',
-    transport: 'MCP HTTP',
+    transport: 'Streamable HTTP MCP',
     fileHint: '~/.codeium/windsurf/mcp_config.json',
     cliHint: 'node scripts/install-agent.mjs --agent windsurf',
-    note: 'Add to Windsurf Cascade MCP configuration to share current invariants and prevent stale facts across sessions.',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
+    note: 'Add to Windsurf Cascade MCP configuration using your user-scoped Bearer token.',
+    buildConfig: (mcpUrl) =>
       JSON.stringify(
         {
           mcpServers: {
             anchorgraph: {
               serverUrl: mcpUrl,
               headers: {
+                Authorization: 'Bearer <YOUR_ANCHORGRAPH_TOKEN>',
                 'X-MCP-Client': 'windsurf',
-                'X-AnchorGraph-User': userId,
               },
             },
           },
@@ -537,11 +127,11 @@ ANCHORGRAPH_USER = "${userId}"`,
   {
     id: 'cline',
     name: 'Cline',
-    transport: 'MCP Stdio/HTTP',
+    transport: 'Streamable HTTP MCP',
     fileHint: 'cline_mcp_settings.json',
     cliHint: 'node scripts/install-agent.mjs --agent cline',
-    note: 'Open Cline → MCP Servers → Configure MCP Servers and add this entry to auto-approve read-only context assembly.',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
+    note: 'Open Cline → MCP Servers → Configure MCP Servers and supply your scoped Bearer token.',
+    buildConfig: (mcpUrl) =>
       JSON.stringify(
         {
           mcpServers: {
@@ -549,8 +139,8 @@ ANCHORGRAPH_USER = "${userId}"`,
               type: 'streamableHttp',
               url: mcpUrl,
               headers: {
+                Authorization: 'Bearer <YOUR_ANCHORGRAPH_TOKEN>',
                 'X-MCP-Client': 'cline',
-                'X-AnchorGraph-User': userId,
               },
               autoApprove: ['assemble_context', 'get_onboarding_brief'],
             },
@@ -561,126 +151,66 @@ ANCHORGRAPH_USER = "${userId}"`,
       ),
   },
   {
-    id: 'zed',
-    name: 'Zed',
-    transport: 'MCP Stdio/HTTP',
-    fileHint: '~/.config/zed/settings.json',
-    cliHint: 'node scripts/install-agent.mjs --agent zed',
-    note: 'Add under "context_servers" in Zed settings.json using the lightweight local bridge script.',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
-      JSON.stringify(
-        {
-          context_servers: {
-            anchorgraph: {
-              command: {
-                path: 'node',
-                args: ['./anchorgraph-mcp-bridge.mjs'],
-                env: {
-                  ANCHORGRAPH_URL: mcpUrl,
-                  ANCHORGRAPH_CLIENT: 'zed',
-                  ANCHORGRAPH_USER: userId,
-                },
-              },
-            },
-          },
-        },
-        null,
-        2
-      ),
-  },
-  {
-    id: 't3code',
-    name: 'T3 Code',
-    transport: 'MCP Stdio/HTTP',
-    fileHint: 't3-code MCP settings / .mcp.json',
-    cliHint: 'node scripts/install-agent.mjs --agent t3-code',
-    note: 'Connect T3 Code via standard Streamable HTTP MCP or the local Node stdio bridge with user-scoped headers.',
-    buildConfig: (mcpUrl, _api, _pid, userId) =>
-      JSON.stringify(
-        {
-          mcpServers: {
-            anchorgraph: {
-              transport: 'http',
-              url: mcpUrl,
-              headers: {
-                'X-MCP-Client': 't3-code',
-                'X-AnchorGraph-User': userId,
-              },
-            },
-          },
-        },
-        null,
-        2
-      ),
-  },
-  {
-    id: 'replit',
-    name: 'Replit',
-    transport: 'REST + Prompt API',
-    fileHint: 'Replit Secrets + Agent MCP / Shell Hook',
-    cliHint: 'node scripts/install-agent.mjs --agent replit',
-    note: 'Store ANCHORGRAPH_URL in Replit Secrets. Call /assemble before Replit Agent tasks or attach via Replit MCP HTTP connector.',
-    buildConfig: (mcpUrl, apiBase, projectId, userId) => `# Replit Shell / Agent Context Assembly Hook
-curl -sS -X POST "${apiBase}/api/projects/${projectId}/assemble" \\
-  -H "Content-Type: application/json" \\
-  -d '{"query":"current auth & database invariants","userId":"${userId}","tokenBudget":800}'
+    id: 'custom',
+    name: 'Custom Agent / SDK',
+    transport: 'REST + MIT TypeScript & Python SDKs',
+    fileHint: 'sdks/typescript & sdks/python (MIT licensed)',
+    cliHint: 'node scripts/install-agent.mjs --agent custom',
+    note: 'Embed the MIT-licensed TypeScript or Python SDK in any custom agent loop. All requests authenticate with Authorization: Bearer.',
+    buildConfig: (mcpUrl, apiBase, projectId) => `// TypeScript / Node (MIT SDK or direct fetch)
+const BASE = process.env.ANCHORGRAPH_URL || "${apiBase}";
+const TOKEN = process.env.ANCHORGRAPH_TOKEN; // Issued via POST /api/tokens
 
-# Or connect Replit MCP Client directly to:
-# ${mcpUrl}`,
-  },
-  {
-    id: 'bolt',
-    name: 'Bolt',
-    transport: 'REST + Prompt API',
-    fileHint: 'Bolt Knowledge / REST Context API',
-    cliHint: 'node scripts/install-agent.mjs --agent bolt',
-    note: 'Use the REST /assemble endpoint in Bolt projects or paste a token-budgeted Context Packet directly into Bolt system instructions.',
-    buildConfig: (_mcpUrl, apiBase, projectId, userId) => `// Fetch compact current memories for any user inside your Bolt app or build hook
-const res = await fetch("${apiBase}/api/projects/${projectId}/assemble", {
+// 1. Assemble token-budgeted context scoped strictly to TOKEN's bound identity
+const res = await fetch(\`\${BASE}/api/projects/${projectId}/assemble\`, {
   method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify({
-    query: userPrompt,
-    userId: "${userId}",
-    includeShared: true,
-    tokenBudget: 800
-  })
+  headers: {
+    "Content-Type": "application/json",
+    "Authorization": \`Bearer \${TOKEN}\`
+  },
+  body: JSON.stringify({ query: userPrompt, includeShared: true, tokenBudget: 800 })
 });
-const { promptPacket, metrics } = await res.json();`,
-  },
-  {
-    id: 'lovable',
-    name: 'Lovable',
-    transport: 'REST + Prompt API',
-    fileHint: 'Lovable Knowledge / Edge Function Client',
-    cliHint: 'node scripts/install-agent.mjs --agent lovable',
-    note: 'Integrate AnchorGraph into Lovable apps (or Lovable project knowledge) by storing each user interaction and assembling per-user context.',
-    buildConfig: (_mcpUrl, apiBase, projectId, userId) => `// Store confirmed user/agent turn scoped by userId in Lovable
-await fetch("${apiBase}/api/projects/${projectId}/interactions", {
+const { promptPacket, metrics, excludedItems } = await res.json();
+
+// 2. Archive confirmed outcome (never auto-pins invariants without human review)
+await fetch(\`\${BASE}/api/projects/${projectId}/interactions\`, {
   method: "POST",
-  headers: { "Content-Type": "application/json" },
+  headers: {
+    "Content-Type": "application/json",
+    "Authorization": \`Bearer \${TOKEN}\`
+  },
   body: JSON.stringify({
-    agentName: "Lovable",
-    userId: "${userId}",
+    agentName: "Custom Agent / SDK",
     kind: "agent_result",
-    commandOrPrompt: prompt,
+    commandOrPrompt: userPrompt,
     rawOutput: confirmedOutcome
   })
-});`,
+});
+
+// Streamable HTTP MCP endpoint: POST ${mcpUrl}`,
   },
+];
+
+const PLANNED_INTEGRATIONS = [
+  'OpenAI Codex CLI (TOML stdio bridge)',
+  'Zed Editor (context_servers)',
+  'OpenCode (remote MCP)',
+  'LangGraph (Python StateGraph adapter)',
+  'CrewAI (MCPServerAdapter)',
+  'ChatGPT Remote MCP / Actions',
 ];
 
 interface RpcPreset {
   id: string;
   label: string;
-  payload: (projectId: string, userId: string) => Record<string, unknown>;
+  payload: (projectId: string) => Record<string, unknown>;
 }
 
 const RPC_PRESETS: RpcPreset[] = [
   {
     id: 'assemble_context',
     label: 'assemble_context',
-    payload: (projectId, userId) => ({
+    payload: (projectId) => ({
       jsonrpc: '2.0',
       id: 1,
       method: 'tools/call',
@@ -688,8 +218,7 @@ const RPC_PRESETS: RpcPreset[] = [
         name: 'assemble_context',
         arguments: {
           projectId,
-          userId,
-          query: 'idempotency advisory lock webhook retry',
+          query: 'current architecture decisions and active constraints',
           includeShared: true,
           tokenBudget: 600,
           synthesize: false,
@@ -700,7 +229,7 @@ const RPC_PRESETS: RpcPreset[] = [
   {
     id: 'log_interaction',
     label: 'log_interaction',
-    payload: (projectId, userId) => ({
+    payload: (projectId) => ({
       jsonrpc: '2.0',
       id: 2,
       method: 'tools/call',
@@ -708,12 +237,11 @@ const RPC_PRESETS: RpcPreset[] = [
         name: 'log_interaction',
         arguments: {
           projectId,
-          userId,
-          agentName: 'Hermes',
+          agentName: 'Claude Code',
           kind: 'agent_result',
-          commandOrPrompt: 'Add dead-letter queue retry backoff to Stripe webhook worker',
+          commandOrPrompt: 'Configure database connection pooling and API rate limits',
           rawOutput:
-            'Modified src/routes/stripeWebhook.ts to enqueue failed ledger events into src/workers/dlqRetry.ts with exponential backoff (1s, 4s, 16s, max 5 attempts) while keeping pg_advisory_xact_lock idempotency.',
+            'Updated src/config/db.ts to cap pool size at 20 connections with 5s idle timeout and added sliding-window rate limiting in src/middleware/rateLimit.ts. Verified integration tests pass.',
         },
       },
     }),
@@ -726,7 +254,7 @@ const RPC_PRESETS: RpcPreset[] = [
   {
     id: 'onboarding',
     label: 'get_onboarding_brief',
-    payload: (projectId, userId) => ({
+    payload: (projectId) => ({
       jsonrpc: '2.0',
       id: 4,
       method: 'tools/call',
@@ -734,42 +262,62 @@ const RPC_PRESETS: RpcPreset[] = [
         name: 'get_onboarding_brief',
         arguments: {
           projectId,
-          userId,
-          targetAgent: 'OpenCode',
-          focusArea: 'Webhook processing & ledger invariants',
+          targetAgent: 'Cursor',
+          focusArea: 'Architecture invariants and recent decisions',
         },
       },
     }),
   },
 ];
 
+function getSafeDisplayOrigin(): string {
+  if (typeof window === 'undefined') return 'http://localhost:3000';
+  const host = window.location.host || '';
+  if (host.includes('ais-dev-') || host.includes('ais-pre-') || host.includes('.run.app')) {
+    return 'http://localhost:3000';
+  }
+  return window.location.origin;
+}
+
 export const McpConnectView: React.FC<McpConnectViewProps> = ({
   project,
-  users,
-  activeUserScope,
+  authenticatedUserId,
+  isAdmin,
   mcpLogs,
   onRefreshGraph,
 }) => {
-  const effectiveUser =
-    activeUserScope === 'all'
-      ? (users.find((u) => u !== 'org-shared') ?? 'org-shared')
-      : activeUserScope;
-
-  const [selectedClient, setSelectedClient] = useState<ClientId>('antigravity');
-  const [configUser, setConfigUser] = useState<string>(effectiveUser);
+  const [selectedClient, setSelectedClient] = useState<VerifiedClientId>('claude');
+  const [showPlanned, setShowPlanned] = useState(false);
   const [copiedUrl, setCopiedUrl] = useState(false);
   const [copiedConfig, setCopiedConfig] = useState(false);
   const [copiedSelfHost, setCopiedSelfHost] = useState(false);
 
+  // Scoped Bearer Token Manager (Admin Only)
+  const [tokens, setTokens] = useState<ApiTokenSummary[]>([]);
+  const [tokensLoading, setTokensLoading] = useState(false);
+  const [newTokenUser, setNewTokenUser] = useState('');
+  const [newTokenLabel, setNewTokenLabel] = useState('');
+  const [newTokenRole, setNewTokenRole] = useState<UserRole>('user');
+  const [creatingToken, setCreatingToken] = useState(false);
+  const [freshPlaintextToken, setFreshPlaintextToken] = useState<string | null>(null);
+  const [copiedToken, setCopiedToken] = useState(false);
+  const [tokenError, setTokenError] = useState<string | null>(null);
+
+  // Live MCP Playground
   const [selectedPreset, setSelectedPreset] = useState<string>('assemble_context');
-  const [rpcClientName, setRpcClientName] = useState('google-antigravity');
+  const [rpcClientName, setRpcClientName] = useState('claude-code');
   const [rpcPayloadText, setRpcPayloadText] = useState(() =>
-    JSON.stringify(RPC_PRESETS[0].payload(project.id, effectiveUser), null, 2)
+    JSON.stringify(RPC_PRESETS[0].payload(project.id), null, 2)
   );
   const [rpcResponseText, setRpcResponseText] = useState<string>('');
   const [rpcRunning, setRpcRunning] = useState(false);
   const [rpcError, setRpcError] = useState<string | null>(null);
   const [providerStatus, setProviderStatus] = useState<LlmProviderStatus | null>(null);
+
+  useEffect(() => {
+    const preset = RPC_PRESETS.find((p) => p.id === selectedPreset) ?? RPC_PRESETS[0];
+    setRpcPayloadText(JSON.stringify(preset.payload(project.id), null, 2));
+  }, [project.id, selectedPreset]);
 
   useEffect(() => {
     let active = true;
@@ -778,53 +326,101 @@ export const McpConnectView: React.FC<McpConnectViewProps> = ({
       .then((res) => {
         if (active) setProviderStatus(res);
       })
-      .catch(() => {
-        // Ignore non-critical status fetch errors
-      });
+      .catch(() => {});
     return () => {
       active = false;
     };
   }, []);
 
-  const origin = typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000';
-  const mcpUrl = `${origin}/mcp?projectId=${project.id}`;
-  const bridgeDownloadUrl = `/api/mcp/bridge-script?projectId=${encodeURIComponent(project.id)}&userId=${encodeURIComponent(configUser)}`;
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+    setTokensLoading(true);
+    api
+      .listTokens()
+      .then((res) => {
+        if (active) setTokens(res.tokens);
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (active) setTokensLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAdmin]);
+
+  const safeOrigin = getSafeDisplayOrigin();
+  const mcpUrl = `${safeOrigin}/mcp?projectId=${project.id}`;
+  const bridgeDownloadUrl = `/api/mcp/bridge-script?projectId=${encodeURIComponent(project.id)}`;
 
   const activeConnector = useMemo(
-    () => AGENT_CONNECTORS.find((c) => c.id === selectedClient) ?? AGENT_CONNECTORS[0],
+    () => VERIFIED_CONNECTORS.find((c) => c.id === selectedClient) ?? VERIFIED_CONNECTORS[0],
     [selectedClient]
   );
 
   const configSnippet = useMemo(
-    () => activeConnector.buildConfig(mcpUrl, origin, project.id, configUser),
-    [activeConnector, mcpUrl, origin, project.id, configUser]
+    () => activeConnector.buildConfig(mcpUrl, safeOrigin, project.id),
+    [activeConnector, mcpUrl, safeOrigin, project.id]
   );
 
-  const selfHostCommands = `# 1. Self-host on Docker, VPS, Fly.io, Railway, or local Node 22+
+  const selfHostCommands = `# 1. Self-host on Docker or local Node 22+
 git clone https://github.com/secrooq/AnchorGraph.git
 cd AnchorGraph
 cp .env.example .env
-# Set ANY ONE AI provider key (OpenAI, Gemini, Vertex, Bedrock, Groq, OpenRouter,
-# DeepSeek, Cloudflare Workers AI, Ollama) — or none for zero-key SQLite hybrid retrieval.
+# Set ANCHORGRAPH_ADMIN_PASSWORD (or claim on first run in browser)
+# Optionally set ANY ONE AI provider key — or none for zero-key SQLite hybrid retrieval.
 docker compose up -d
 
-# 2. Deploy on Cloudflare (Workers Edge Auth Gateway + Cloudflare Tunnel / Containers)
-npx wrangler secret put ANCHORGRAPH_ORIGIN
-npx wrangler secret put MCP_API_TOKEN
-npx wrangler deploy
+# 2. Issue a user-scoped Bearer token in the UI above, then install your verified agent config
+export ANCHORGRAPH_TOKEN="ag_tok_..."
+${activeConnector.cliHint} --project ${project.id}
 
-# 3. Connect your agent or install silent background auto-capture hooks
-${activeConnector.cliHint} --project ${project.id} --user "${configUser}"
-node scripts/anchorgraph-cli.mjs install-hooks --agent claude-code --project ${project.id} --user "${configUser}"
-
-# 4. Run reproducible FTS5 BM25 + Vector + Graph token-reduction benchmark
+# 3. Run the 25-question fixed-seed eval & HTTP latency benchmark
+npm run eval
 npm run benchmark`;
+
+  const handleCreateToken = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newTokenUser.trim()) return;
+    setCreatingToken(true);
+    setTokenError(null);
+    setFreshPlaintextToken(null);
+    try {
+      const res = await api.createToken({
+        userId: newTokenUser.trim(),
+        label: newTokenLabel.trim() || `${newTokenUser.trim()} (${newTokenRole})`,
+        role: newTokenRole,
+        projectId: project.id,
+      });
+      setFreshPlaintextToken(res.token);
+      setTokens((prev) => [res.summary, ...prev]);
+      setNewTokenUser('');
+      setNewTokenLabel('');
+      await onRefreshGraph();
+    } catch (err) {
+      setTokenError(err instanceof Error ? err.message : 'Unable to issue scoped API token.');
+    } finally {
+      setCreatingToken(false);
+    }
+  };
+
+  const handleRevokeToken = async (tokenId: string) => {
+    setTokenError(null);
+    try {
+      const res = await api.revokeToken(tokenId, project.id);
+      setTokens((prev) => prev.map((t) => (t.id === tokenId ? res.token : t)));
+      await onRefreshGraph();
+    } catch (err) {
+      setTokenError(err instanceof Error ? err.message : 'Unable to revoke token.');
+    }
+  };
 
   const handleSelectPreset = (presetId: string) => {
     setSelectedPreset(presetId);
     const preset = RPC_PRESETS.find((p) => p.id === presetId);
     if (preset) {
-      setRpcPayloadText(JSON.stringify(preset.payload(project.id, configUser), null, 2));
+      setRpcPayloadText(JSON.stringify(preset.payload(project.id), null, 2));
     }
   };
 
@@ -843,8 +439,7 @@ npm run benchmark`;
       const response = await api.callMcpRpc(
         project.id,
         parsed,
-        rpcClientName.trim() || 'mcp-playground',
-        configUser
+        rpcClientName.trim() || 'claude-code'
       );
       setRpcResponseText(JSON.stringify(response, null, 2));
       await onRefreshGraph();
@@ -858,15 +453,181 @@ npm run benchmark`;
   return (
     <div className="h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-6">
       <div className="max-w-6xl mx-auto space-y-6">
-        {/* Universal 19-Agent + Custom Harness Connector Hub */}
+        {/* Scoped Bearer Token Manager */}
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
+          <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
+            <div>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-blue-600 dark:text-blue-400" />
+                Server-Enforced Scoped Bearer Tokens
+              </h2>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
+                Identity is derived strictly on the server from each client&apos;s <code className="font-mono">Authorization: Bearer</code> token (SHA-256 hashed in SQLite). Client headers like <code className="font-mono">X-AnchorGraph-User</code> are ignored so one developer or agent cannot impersonate another.
+              </p>
+            </div>
+            <div className="text-right text-xs font-mono text-slate-500 dark:text-slate-400">
+              Signed in: <span className="text-slate-900 dark:text-slate-100">{authenticatedUserId}</span>
+            </div>
+          </div>
+
+          {!isAdmin ? (
+            <p className="mt-4 text-xs text-slate-600 dark:text-slate-400">
+              You are signed in with a user-scoped token (<code className="font-mono">{authenticatedUserId}</code>). Only workspace administrators can issue or revoke Bearer tokens.
+            </p>
+          ) : (
+            <div className="mt-4 space-y-4">
+              {tokenError && (
+                <div className="p-3 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+                  {tokenError}
+                </div>
+              )}
+
+              <form onSubmit={handleCreateToken} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
+                <div className="md:col-span-4">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Bound User Identity
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={newTokenUser}
+                    onChange={(e) => setNewTokenUser(e.target.value)}
+                    placeholder="dev@company.com"
+                    className="w-full px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div className="md:col-span-4">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Token Label
+                  </label>
+                  <input
+                    type="text"
+                    value={newTokenLabel}
+                    onChange={(e) => setNewTokenLabel(e.target.value)}
+                    placeholder="Laptop Claude Code"
+                    className="w-full px-3 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Role
+                  </label>
+                  <select
+                    value={newTokenRole}
+                    onChange={(e) => setNewTokenRole(e.target.value as UserRole)}
+                    className="w-full px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                  >
+                    <option value="user">user (isolated)</option>
+                    <option value="admin">admin</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
+                  <button
+                    type="submit"
+                    disabled={creatingToken || !newTokenUser.trim()}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+                  >
+                    {creatingToken ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Plus className="w-3.5 h-3.5" />}
+                    Issue Token
+                  </button>
+                </div>
+              </form>
+
+              {freshPlaintextToken && (
+                <div className="p-3.5 rounded-md bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-emerald-900 dark:text-emerald-200">
+                      Copy this token now — it is hashed in SQLite and will never be shown again:
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(freshPlaintextToken);
+                        setCopiedToken(true);
+                        setTimeout(() => setCopiedToken(false), 1600);
+                      }}
+                      className="inline-flex items-center gap-1 text-xs font-medium text-emerald-800 dark:text-emerald-300 underline"
+                    >
+                      {copiedToken ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                      {copiedToken ? 'Copied' : 'Copy Token'}
+                    </button>
+                  </div>
+                  <code className="block p-2 rounded bg-white dark:bg-slate-950 border border-emerald-200 dark:border-emerald-800 font-mono text-xs text-slate-900 dark:text-slate-100 break-all">
+                    {freshPlaintextToken}
+                  </code>
+                </div>
+              )}
+
+              {tokensLoading ? (
+                <div className="text-xs text-slate-500">Loading tokens…</div>
+              ) : tokens.length === 0 ? (
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  No scoped API tokens issued yet. Create one above for each developer or agent harness.
+                </div>
+              ) : (
+                <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] text-slate-500 dark:text-slate-400">
+                        <th className="py-2 px-3">Prefix</th>
+                        <th className="py-2 px-3">Bound Identity</th>
+                        <th className="py-2 px-3">Role</th>
+                        <th className="py-2 px-3">Label</th>
+                        <th className="py-2 px-3">Status</th>
+                        <th className="py-2 px-3 text-right">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                      {tokens.map((tok) => (
+                        <tr key={tok.id}>
+                          <td className="py-2 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                            {tok.tokenPrefix}…
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[11px] text-slate-900 dark:text-slate-100">
+                            {tok.userId}
+                          </td>
+                          <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                            {tok.role}
+                          </td>
+                          <td className="py-2 px-3 text-slate-600 dark:text-slate-400">{tok.label}</td>
+                          <td className="py-2 px-3 font-mono text-[11px]">
+                            {tok.revokedAt ? (
+                              <span className="text-red-600 dark:text-red-400">Revoked</span>
+                            ) : (
+                              <span className="text-emerald-700 dark:text-emerald-400">Active</span>
+                            )}
+                          </td>
+                          <td className="py-2 px-3 text-right">
+                            {!tok.revokedAt && (
+                              <button
+                                type="button"
+                                onClick={() => handleRevokeToken(tok.id)}
+                                className="inline-flex items-center gap-1 text-[11px] text-red-600 dark:text-red-400 hover:underline"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                Revoke
+                              </button>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+        </section>
+
+        {/* 5 Verified Agent Connectors */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Universal Agent Connectors ({AGENT_CONNECTORS.length} Supported Agents &amp; Custom Harnesses)
+                Verified Agent Connectors (5 Tested Integrations)
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
-                Point Hermes, OpenClaw, Claude Code, OpenCode, Muse Code, Grok, Pi, ChatGPT, LangGraph, CrewAI, Antigravity, Cursor, or any custom harness to this self-hostable MCP &amp; REST memory layer. Every call scopes memories via <code className="font-mono text-slate-800 dark:text-slate-200">X-AnchorGraph-User</code>.
+                End-to-end verified Streamable HTTP MCP and SDK configurations. Replace <code className="font-mono">http://localhost:3000</code> with your own self-hosted domain when deploying behind TLS.
               </p>
             </div>
             <a
@@ -879,20 +640,9 @@ npm run benchmark`;
             </a>
           </div>
 
-          {/* Endpoint + Identity Scope Selector */}
           <div className="mt-4 grid grid-cols-1 md:grid-cols-12 gap-2.5 items-center">
-            <div className="md:col-span-7 px-3 py-2 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs text-slate-800 dark:text-slate-200 truncate">
+            <div className="md:col-span-10 px-3 py-2 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 font-mono text-xs text-slate-800 dark:text-slate-200 truncate">
               {mcpUrl}
-            </div>
-            <div className="md:col-span-3">
-              <input
-                type="text"
-                value={configUser}
-                onChange={(e) => setConfigUser(e.target.value)}
-                aria-label="User identity header for generated config"
-                placeholder="user@company.dev"
-                className="w-full px-3 py-2 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 font-mono text-xs text-slate-900 dark:text-slate-100"
-              />
             </div>
             <div className="md:col-span-2">
               <button
@@ -910,16 +660,15 @@ npm run benchmark`;
             </div>
           </div>
 
-          {/* All Supported Coding Agents & Custom Harness Grid */}
-          <div className="mt-5 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-1.5">
-            {AGENT_CONNECTORS.map((agent) => {
+          <div className="mt-5 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2">
+            {VERIFIED_CONNECTORS.map((agent) => {
               const active = agent.id === selectedClient;
               return (
                 <button
                   key={agent.id}
                   type="button"
                   onClick={() => setSelectedClient(agent.id)}
-                  className={`px-3 py-2 text-left rounded-md border text-xs transition-colors ${
+                  className={`px-3 py-2.5 text-left rounded-md border text-xs transition-colors ${
                     active
                       ? 'border-blue-600 bg-blue-50 text-blue-800 dark:bg-blue-950/60 dark:text-blue-200 dark:border-blue-500 font-semibold'
                       : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
@@ -932,7 +681,6 @@ npm run benchmark`;
             })}
           </div>
 
-          {/* Generated Config Snippet */}
           <div className="mt-4">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -962,18 +710,42 @@ npm run benchmark`;
               {activeConnector.note}
             </p>
           </div>
+
+          {/* Collapsible Planned / Unverified Community Integrations */}
+          <div className="mt-4 pt-4 border-t border-slate-100 dark:border-slate-800">
+            <button
+              type="button"
+              onClick={() => setShowPlanned((v) => !v)}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200"
+            >
+              {showPlanned ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+              Planned / Community Integrations (Not Yet Verified End-to-End)
+            </button>
+            {showPlanned && (
+              <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 space-y-1">
+                <p>
+                  Because AnchorGraph exposes standard Streamable HTTP MCP and REST JSON endpoints, these clients should work with a Bearer token, but we have not run full automated integration suites against them yet:
+                </p>
+                <div className="flex flex-wrap gap-x-4 gap-y-1 font-mono text-[11px] text-slate-600 dark:text-slate-300 pt-1">
+                  {PLANNED_INTEGRATIONS.map((name) => (
+                    <span key={name}>· {name}</span>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
         </section>
 
-        {/* Self-Host on GitHub / Docker Section */}
+        {/* Self-Host on GitHub / Docker */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100 flex items-center gap-2">
                 <Terminal className="w-4 h-4 text-slate-500" />
-                Self-Host From GitHub &amp; Install Into Any Agent
+                Self-Host &amp; Reproducible Eval Suite
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Includes <code className="font-mono">Dockerfile</code>, <code className="font-mono">docker-compose.yml</code>, and <code className="font-mono">scripts/install-agent.mjs</code> so teams cloning <code className="font-mono">secrooq/AnchorGraph</code> can attach any coding or AI agent in under 60 seconds.
+                Includes <code className="font-mono">Dockerfile</code>, <code className="font-mono">docker-compose.yml</code>, <code className="font-mono">npm run eval</code>, and <code className="font-mono">npm run benchmark</code>.
               </p>
             </div>
             <button
@@ -994,7 +766,7 @@ npm run benchmark`;
           </pre>
         </section>
 
-        {/* Bring Your Own AI Provider (Server-Side .env Matrix) */}
+        {/* Bring Your Own AI Provider */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
           <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
             <div>
@@ -1003,7 +775,7 @@ npm run benchmark`;
                 Bring Your Own AI Provider (Server-Side <code className="font-mono">.env</code>)
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-2xl leading-relaxed">
-                AnchorGraph is model-agnostic. Configure any supported provider key in server-side <code className="font-mono">.env</code> for single-pass memory compilation and synthesis—or run with zero keys for pure deterministic SQLite graph assembly.
+                Configure any supported provider key in server-side <code className="font-mono">.env</code> for diff-preview extraction and grounded synthesis—or run with zero keys for pure local SQLite FTS5 + FNV-1a trigram hash retrieval.
               </p>
             </div>
             {providerStatus && (
@@ -1060,15 +832,15 @@ npm run benchmark`;
           </div>
         </section>
 
-        {/* Live Interactive MCP JSON-RPC Playground */}
+        {/* Live Authenticated MCP JSON-RPC Playground */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Live MCP JSON-RPC Playground
+                Live Authenticated MCP JSON-RPC Playground
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Invoke <code className="font-mono">POST /mcp</code> directly to inspect token-budgeted context packets or test single-pass indexing.
+                Invokes <code className="font-mono">POST /mcp</code> using your active in-memory Bearer token (bound to <code className="font-mono">{authenticatedUserId}</code>).
               </p>
             </div>
 
@@ -1138,7 +910,7 @@ npm run benchmark`;
                 <span className="text-[11px] font-mono text-slate-400">application/json</span>
               </div>
               <pre className="flex-1 min-h-[224px] max-h-[268px] p-3 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs font-mono text-slate-700 dark:text-slate-300 overflow-auto whitespace-pre-wrap break-words">
-                {rpcResponseText || 'Click "Send RPC" to test assemble_context or log_interaction live.'}
+                {rpcResponseText || 'Click "Send RPC" to test authenticated MCP JSON-RPC calls.'}
               </pre>
             </div>
           </div>
@@ -1165,7 +937,7 @@ npm run benchmark`;
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400 bg-slate-50/70 dark:bg-slate-950/60">
                     <th className="py-2.5 px-5">Client</th>
-                    <th className="py-2.5 px-4">User Scope</th>
+                    <th className="py-2.5 px-4">Verified Identity</th>
                     <th className="py-2.5 px-4">Method / Tool</th>
                     <th className="py-2.5 px-4">Status</th>
                     <th className="py-2.5 px-4 text-right">Duration</th>
@@ -1174,18 +946,16 @@ npm run benchmark`;
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
                   {mcpLogs.map((log) => (
-                    <tr
-                      key={log.id}
-                      className="hover:bg-slate-50/80 dark:hover:bg-slate-800/30 transition-colors"
-                    >
+                    <tr key={log.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                       <td className="py-2.5 px-5 font-mono text-slate-800 dark:text-slate-200 whitespace-nowrap">
                         {log.agentClient}
                       </td>
                       <td className="py-2.5 px-4 font-mono text-slate-600 dark:text-slate-400 whitespace-nowrap">
                         {log.userId}
                       </td>
-                      <td className="py-2.5 px-4 font-mono text-slate-700 dark:text-slate-300">
-                        {log.toolName ? `${log.method} · ${log.toolName}` : log.method}
+                      <td className="py-2.5 px-4 font-mono text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                        {log.method}
+                        {log.toolName ? ` · ${log.toolName}` : ''}
                       </td>
                       <td className="py-2.5 px-4 whitespace-nowrap">
                         <span
@@ -1198,10 +968,10 @@ npm run benchmark`;
                           {log.status === 'ok' ? 'Success' : 'Error'}
                         </span>
                       </td>
-                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                      <td className="py-2.5 px-4 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         {log.durationMs} ms
                       </td>
-                      <td className="py-2.5 px-5 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                      <td className="py-2.5 px-5 text-right font-mono tabular-nums text-slate-400 whitespace-nowrap">
                         {formatTimestamp(log.createdAt)}
                       </td>
                     </tr>

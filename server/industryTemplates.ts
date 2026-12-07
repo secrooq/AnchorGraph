@@ -41,7 +41,10 @@ export interface TemplateInteractionSeed {
   supersededKeys?: string[];
 }
 
-export interface IndustryTemplateDefinition extends IndustryTemplateSummary {
+export interface IndustryTemplateDefinition
+  extends Omit<IndustryTemplateSummary, 'availability' | 'complianceNote'> {
+  availability?: 'available' | 'design_only';
+  complianceNote?: string;
   description: string;
   nodes: TemplateNodeSeed[];
   edges: TemplateEdgeSeed[];
@@ -54,11 +57,14 @@ export const INDUSTRY_TEMPLATES: IndustryTemplateDefinition[] = [
     title: 'Healthcare & Clinical Care',
     workspaceName: 'Clinical Care Continuity Graph',
     slug: 'medcore/patient-care-memory',
-    tagline: 'Permanent patient allergy, dosage, and triage memory with strict per-patient isolation.',
-    isolationExample: 'patient_4821 vs patient_9104 (zero cross-patient leakage)',
-    freshnessExample: 'Updated dosage automatically supersedes discontinued prescription',
+    tagline: 'Design concept only: patient allergy and care-plan schema pattern requiring formal HIPAA compliance review.',
+    isolationExample: 'patient_4821 vs patient_9104 (requires BAA + verified OIDC/token identity)',
+    freshnessExample: 'Human clinician approval required before any prescription or allergy change',
+    availability: 'design_only',
+    complianceNote:
+      'Design concept only — NOT HIPAA/HITECH certified. Do not deploy for clinical workloads or auto-supersede medical records without formal compliance review, BAA, and mandatory clinician approval gates.',
     description:
-      'Long-term clinical memory for triage and care-coordination AI agents. Isolates every patient record by patient ID while keeping medication changes strictly current.',
+      'Reference schema concept for clinical care-coordination workflows. Disabled for one-click production launch until compliance review and human-in-the-loop approval workflows are audited.',
     nodes: [
       {
         key: 'allergy_penicillin',
@@ -703,7 +709,7 @@ export const INDUSTRY_TEMPLATES: IndustryTemplateDefinition[] = [
     title: 'Software Engineering & Coding Agents',
     workspaceName: 'API Architecture Memory Graph',
     slug: 'engineering/core-platform',
-    tagline: 'Shared long-term codebase graph across Antigravity, Cursor, Kilo Code, Claude Code & Codex.',
+    tagline: 'Shared versioned codebase graph across Claude Code, Cursor, Windsurf, Cline & Custom SDK.',
     isolationExample: 'dev_a vs dev_b branch isolation + org-shared invariants',
     freshnessExample: 'New database lock strategy supersedes legacy mutex decision',
     description:
@@ -716,7 +722,7 @@ export const INDUSTRY_TEMPLATES: IndustryTemplateDefinition[] = [
         summary: 'All public routes validate JWTs at edge middleware with sliding-window quotas.',
         details: 'Keep auth verification strictly server-side; never trust client-supplied role headers.',
         filePath: 'src/gateway/auth.ts',
-        agentSource: 'Google Antigravity',
+        agentSource: 'Claude Code',
         userId: 'org-shared',
         sessionId: 'sess_init',
         status: 'current',
@@ -743,7 +749,7 @@ export const INDUSTRY_TEMPLATES: IndustryTemplateDefinition[] = [
         summary: 'All DB access uses bound parameters with typed repository wrappers.',
         details: 'Enforced in CI lint rules and code review checklist.',
         filePath: 'src/db/repositories.ts',
-        agentSource: 'Google Antigravity',
+        agentSource: 'Claude Code',
         userId: 'org-shared',
         sessionId: 'sess_sec_02',
         status: 'current',
@@ -766,7 +772,7 @@ export const INDUSTRY_TEMPLATES: IndustryTemplateDefinition[] = [
     ],
     interactions: [
       {
-        agentName: 'Google Antigravity',
+        agentName: 'Claude Code',
         userId: 'org-shared',
         sessionId: 'sess_sec_02',
         kind: 'decision',
@@ -781,17 +787,23 @@ export const INDUSTRY_TEMPLATES: IndustryTemplateDefinition[] = [
 ];
 
 export function listIndustryTemplateSummaries(): IndustryTemplateSummary[] {
-  return INDUSTRY_TEMPLATES.map(
-    ({ domain, title, workspaceName, slug, tagline, isolationExample, freshnessExample }) => ({
-      domain,
-      title,
-      workspaceName,
-      slug,
-      tagline,
-      isolationExample,
-      freshnessExample,
-    })
-  );
+  return INDUSTRY_TEMPLATES.map((tpl) => {
+    const isRegulated = tpl.domain === 'healthcare' || tpl.domain === 'defense';
+    return {
+      domain: tpl.domain,
+      title: tpl.title,
+      workspaceName: tpl.workspaceName,
+      slug: tpl.slug,
+      tagline: tpl.tagline,
+      isolationExample: tpl.isolationExample,
+      freshnessExample: tpl.freshnessExample,
+      availability: isRegulated ? 'design_only' : 'available',
+      complianceNote: isRegulated
+        ? tpl.complianceNote ||
+          'Design concept only — not certified for regulated healthcare or defense workloads. Requires independent compliance review and mandatory human approval.'
+        : undefined,
+    };
+  });
 }
 
 export function getIndustryTemplate(domain: string): IndustryTemplateDefinition | null {

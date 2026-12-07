@@ -1,0 +1,15 @@
+node_modules
+dist
+data
+.git
+.github
+.env
+.env.*
+!.env.example
+public/assets/aistudio
+*.db
+*.db-wal
+*.db-shm
+*.log
+__pycache__
+*.pyc

@@ -4,9 +4,10 @@
  *
  * Commands:
  *   anchorgraph start                                   Start the local AnchorGraph server
- *   anchorgraph connect <agent> [--user ...] [--project ...]  Print ready-to-paste agent config
- *   anchorgraph install-hooks --agent <claude-code|cursor|hermes|opencode> [--user ...] [--project ...]
- *   anchorgraph benchmark                               Run reproducible token-reduction & isolation benchmark
+ *   anchorgraph connect <agent> [--url ...] [--project ...]  Print Bearer-authenticated config
+ *   anchorgraph install-hooks --agent <claude-code|cursor>   Print Bearer-authenticated auto-capture hook
+ *   anchorgraph eval                                    Run 25-question Recall@K / MRR / isolation eval suite
+ *   anchorgraph benchmark                               Run token-reduction & latency benchmark
  */
 
 import { spawn } from 'node:child_process';
@@ -36,7 +37,7 @@ function runScript(cmd, cmdArgs) {
 }
 
 if (command === 'start') {
-  console.log('Starting AnchorGraph permanent memory server on http://localhost:3000 ...');
+  console.log('Starting AnchorGraph versioned memory server on http://localhost:3000 ...');
   runScript(process.execPath, [path.join(rootDir, 'server.ts')]);
 } else if (command === 'connect') {
   const agent = args[1] && !args[1].startsWith('--') ? args[1] : getFlag('agent', '');
@@ -48,12 +49,11 @@ if (command === 'start') {
 } else if (command === 'install-hooks') {
   const agent = (getFlag('agent', 'claude-code') || 'claude-code').toLowerCase();
   const url = getFlag('url', 'http://localhost:3000');
-  const project = getFlag('project', 'proj_checkout_ledger');
-  const user = getFlag('user', 'dev@company.com');
+  const project = getFlag('project', 'proj_default');
   const hookPath = path.join(rootDir, 'scripts', 'hooks', 'capture-hook.mjs');
 
   if (agent === 'claude-code') {
-    console.log('# Add to .claude/settings.json (auto-captures Bash/Edit/Write outcomes in background):\n');
+    console.log('# Set ANCHORGRAPH_TOKEN in your shell environment, then add to .claude/settings.json:\n');
     console.log(
       JSON.stringify(
         {
@@ -64,7 +64,7 @@ if (command === 'start') {
                 hooks: [
                   {
                     type: 'command',
-                    command: `ANCHORGRAPH_URL=${JSON.stringify(url)} ANCHORGRAPH_PROJECT=${JSON.stringify(project)} ANCHORGRAPH_USER=${JSON.stringify(user)} ANCHORGRAPH_AGENT="Claude Code" node ${JSON.stringify(hookPath)}`,
+                    command: `ANCHORGRAPH_URL=${JSON.stringify(url)} ANCHORGRAPH_PROJECT=${JSON.stringify(project)} ANCHORGRAPH_AGENT="Claude Code" node ${JSON.stringify(hookPath)}`,
                   },
                 ],
               },
@@ -76,7 +76,7 @@ if (command === 'start') {
       )
     );
   } else if (agent === 'cursor') {
-    console.log('# Add to .cursor/hooks.json (auto-captures confirmed edits & shell outcomes):\n');
+    console.log('# Set ANCHORGRAPH_TOKEN in your shell environment, then add to .cursor/hooks.json:\n');
     console.log(
       JSON.stringify(
         {
@@ -84,7 +84,7 @@ if (command === 'start') {
           hooks: {
             afterFileEdit: [
               {
-                command: `ANCHORGRAPH_URL=${JSON.stringify(url)} ANCHORGRAPH_PROJECT=${JSON.stringify(project)} ANCHORGRAPH_USER=${JSON.stringify(user)} ANCHORGRAPH_AGENT="Cursor" node ${JSON.stringify(hookPath)}`,
+                command: `ANCHORGRAPH_URL=${JSON.stringify(url)} ANCHORGRAPH_PROJECT=${JSON.stringify(project)} ANCHORGRAPH_AGENT="Cursor" node ${JSON.stringify(hookPath)}`,
               },
             ],
           },
@@ -93,25 +93,23 @@ if (command === 'start') {
         2
       )
     );
-  } else if (agent === 'hermes' || agent === 'opencode') {
-    console.log(`# Pipe post-action JSON events from ${agent} into AnchorGraph capture hook:\n`);
-    console.log(
-      `ANCHORGRAPH_URL=${JSON.stringify(url)} ANCHORGRAPH_PROJECT=${JSON.stringify(project)} ANCHORGRAPH_USER=${JSON.stringify(user)} ANCHORGRAPH_AGENT=${JSON.stringify(agent)} node ${JSON.stringify(hookPath)}`
-    );
   } else {
-    console.error(`Unsupported hook target "${agent}". Use: claude-code, cursor, hermes, or opencode.`);
+    console.error(`Unsupported hook target "${agent}". Verified hook targets: claude-code, cursor.`);
     process.exit(1);
   }
+} else if (command === 'eval') {
+  runScript('npx', ['tsx', path.join(__dirname, 'eval.mjs')]);
 } else if (command === 'benchmark') {
   runScript('npx', ['tsx', path.join(__dirname, 'benchmark.mjs')]);
 } else {
-  console.log(`AnchorGraph CLI — Permanent Graph Memory, Token & AI Cost Optimizer
+  console.log(`AnchorGraph CLI — Versioned Graph Memory & MCP Server
 
 Usage:
   anchorgraph start
-  anchorgraph connect <agent> [--url http://localhost:3000] [--project proj_checkout_ledger] [--user dev@company.com]
-  anchorgraph install-hooks --agent <claude-code|cursor|hermes|opencode> [--user dev@company.com]
+  anchorgraph connect <claude-code|cursor|windsurf|cline|custom> [--url http://localhost:3000] [--project proj_default]
+  anchorgraph install-hooks --agent <claude-code|cursor> [--url http://localhost:3000] [--project proj_default]
+  anchorgraph eval
   anchorgraph benchmark
 
-Run "anchorgraph connect --list" to see all 22 supported coding agents and frameworks.`);
+Run "anchorgraph connect --list" to see all 5 verified connectors.`);
 }

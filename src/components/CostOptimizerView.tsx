@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   Briefcase,
   Code2,
@@ -10,9 +11,12 @@ import {
   Megaphone,
   Shield,
   ShoppingCart,
+  Trash2,
 } from 'lucide-react';
 import { api } from '../lib/api';
+import { formatTimestamp } from '../lib/graphMeta';
 import type {
+  AuditEvent,
   IndustryDomain,
   IndustryTemplateSummary,
   Project,
@@ -22,7 +26,13 @@ import type {
 interface CostOptimizerViewProps {
   project: Project;
   savingsSummary: SavingsSummary;
+  auditEvents: AuditEvent[];
+  identities: string[];
+  authenticatedUserId: string;
+  isAdmin: boolean;
   onLaunchTemplate: (domain: IndustryDomain) => Promise<void>;
+  onHardDeleteIdentity: (targetUserId: string, reason: string) => Promise<void>;
+  onRetentionPurge: (olderThanDays: number, includeSupersededOnly: boolean, reason: string) => Promise<void>;
   onGoToAssemble: () => void;
   onGoToMcp: () => void;
 }
@@ -63,45 +73,63 @@ const DOMAIN_ICONS: Record<IndustryDomain, React.ComponentType<{ className?: str
 };
 
 function formatUsd(amount: number): string {
-  if (amount >= 1000) {
-    return `$${amount.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
+  const sign = amount < 0 ? '-' : '';
+  const abs = Math.abs(amount);
+  if (abs >= 1000) {
+    return `${sign}$${abs.toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
   }
-  if (amount >= 10) {
-    return `$${amount.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
-  }
-  return `$${amount.toFixed(2)}`;
+  return `${sign}$${abs.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
   project,
   savingsSummary,
+  auditEvents,
+  identities,
+  authenticatedUserId,
+  isAdmin,
   onLaunchTemplate,
+  onHardDeleteIdentity,
+  onRetentionPurge,
   onGoToAssemble,
   onGoToMcp,
 }) => {
+  // Projected / Hypothetical calculator inputs (explicitly parameterized)
   const [monthlyRequests, setMonthlyRequests] = useState<number>(50_000);
-  const [avgHistoryTokens, setAvgHistoryTokens] = useState<number>(12_000);
+  const [replayPct, setReplayPct] = useState<number>(35);
+  const [avgHistoryTokens, setAvgHistoryTokens] = useState<number>(8_000);
   const [assembledBudget, setAssembledBudget] = useState<number>(800);
+  const [monthlyExtractionWrites, setMonthlyExtractionWrites] = useState<number>(5_000);
+  const [avgExtractionTokens, setAvgExtractionTokens] = useState<number>(1_400);
 
   const [templates, setTemplates] = useState<IndustryTemplateSummary[]>([]);
   const [templatesLoading, setTemplatesLoading] = useState(true);
-  const [templatesError, setTemplatesError] = useState<string | null>(null);
   const [launchingDomain, setLaunchingDomain] = useState<IndustryDomain | null>(null);
   const [launchError, setLaunchError] = useState<string | null>(null);
+
+  // Governance: Hard Delete & Retention Purge
+  const [eraseUser, setEraseUser] = useState<string>(authenticatedUserId);
+  const [eraseReason, setEraseReason] = useState<string>('');
+  const [erasing, setErasing] = useState(false);
+  const [govMessage, setGovMessage] = useState<string | null>(null);
+  const [govError, setGovError] = useState<string | null>(null);
+
+  const [purgeDays, setPurgeDays] = useState<number>(90);
+  const [purgeSupersededOnly, setPurgeSupersededOnly] = useState<boolean>(true);
+  const [purgeReason, setPurgeReason] = useState<string>('');
+  const [purging, setPurging] = useState(false);
+
+  useEffect(() => {
+    setEraseUser(authenticatedUserId);
+  }, [authenticatedUserId]);
 
   useEffect(() => {
     let active = true;
     setTemplatesLoading(true);
-    setTemplatesError(null);
     api
       .listTemplates()
       .then((res) => {
         if (active) setTemplates(res.templates);
-      })
-      .catch((err) => {
-        if (active) {
-          setTemplatesError(err instanceof Error ? err.message : 'Unable to load industry templates.');
-        }
       })
       .finally(() => {
         if (active) setTemplatesLoading(false);
@@ -111,37 +139,64 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
     };
   }, []);
 
+  const launchableTemplates = useMemo(
+    () => templates.filter((t) => t.availability === 'available'),
+    [templates]
+  );
+  const designOnlyTemplates = useMemo(
+    () => templates.filter((t) => t.availability !== 'available'),
+    [templates]
+  );
+
   const calculator = useMemo(() => {
     const safeRequests = Math.max(1, monthlyRequests);
+    const affectedFraction = Math.min(100, Math.max(1, replayPct)) / 100;
+    const impactedRequests = Math.round(safeRequests * affectedFraction);
     const safeHistory = Math.max(200, avgHistoryTokens);
     const effectiveAssembled = Math.min(safeHistory, Math.max(100, assembledBudget));
 
-    const fullMonthlyTokens = safeRequests * safeHistory;
-    const assembledMonthlyTokens = safeRequests * effectiveAssembled;
-    const savedMonthlyTokens = Math.max(0, fullMonthlyTokens - assembledMonthlyTokens);
-    const reductionPct =
-      fullMonthlyTokens > 0 ? Math.round((savedMonthlyTokens / fullMonthlyTokens) * 1000) / 10 : 0;
+    const baselineMonthlyTokens = impactedRequests * safeHistory;
+    const packetMonthlyTokens = impactedRequests * effectiveAssembled;
+    const extractionMonthlyTokens = Math.max(0, monthlyExtractionWrites) * Math.max(0, avgExtractionTokens);
+    const totalWithAnchorGraph = packetMonthlyTokens + extractionMonthlyTokens;
+    const netSavedMonthlyTokens = baselineMonthlyTokens - totalWithAnchorGraph;
+    const netReductionPct =
+      baselineMonthlyTokens > 0
+        ? Math.round((netSavedMonthlyTokens / baselineMonthlyTokens) * 1000) / 10
+        : 0;
 
     const rows = MODEL_PRICING.map((model) => {
-      const fullCost = (fullMonthlyTokens / 1_000_000) * model.inputPerMillionUsd;
-      const assembledCost = (assembledMonthlyTokens / 1_000_000) * model.inputPerMillionUsd;
-      const savedCost = Math.max(0, fullCost - assembledCost);
+      const baselineCost = (baselineMonthlyTokens / 1_000_000) * model.inputPerMillionUsd;
+      const packetCost = (packetMonthlyTokens / 1_000_000) * model.inputPerMillionUsd;
+      const extractionCost = (extractionMonthlyTokens / 1_000_000) * 0.3; // assumes Flash-tier extractor ($0.30/1M)
+      const totalCost = packetCost + extractionCost;
+      const netSavedCost = baselineCost - totalCost;
       return {
         ...model,
-        fullCost,
-        assembledCost,
-        savedCost,
+        baselineCost,
+        totalCost,
+        extractionCost,
+        netSavedCost,
       };
     });
 
     return {
-      fullMonthlyTokens,
-      assembledMonthlyTokens,
-      savedMonthlyTokens,
-      reductionPct,
+      impactedRequests,
+      baselineMonthlyTokens,
+      packetMonthlyTokens,
+      extractionMonthlyTokens,
+      netSavedMonthlyTokens,
+      netReductionPct,
       rows,
     };
-  }, [monthlyRequests, avgHistoryTokens, assembledBudget]);
+  }, [
+    monthlyRequests,
+    replayPct,
+    avgHistoryTokens,
+    assembledBudget,
+    monthlyExtractionWrites,
+    avgExtractionTokens,
+  ]);
 
   const handleLaunch = async (domain: IndustryDomain) => {
     setLaunchingDomain(domain);
@@ -155,18 +210,62 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
     }
   };
 
+  const handleEraseSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!eraseUser.trim()) return;
+    setErasing(true);
+    setGovError(null);
+    setGovMessage(null);
+    try {
+      await onHardDeleteIdentity(
+        eraseUser.trim(),
+        eraseReason.trim() || 'GDPR / user-requested identity erasure'
+      );
+      setGovMessage(`Hard-deleted all memory records for "${eraseUser.trim()}" and logged audit event.`);
+      setEraseReason('');
+    } catch (err) {
+      setGovError(err instanceof Error ? err.message : 'Hard delete failed.');
+    } finally {
+      setErasing(false);
+    }
+  };
+
+  const handlePurgeSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPurging(true);
+    setGovError(null);
+    setGovMessage(null);
+    try {
+      await onRetentionPurge(
+        purgeDays,
+        purgeSupersededOnly,
+        purgeReason.trim() || `Retention purge (> ${purgeDays} days)`
+      );
+      setGovMessage(`Executed retention purge for records older than ${purgeDays} days.`);
+      setPurgeReason('');
+    } catch (err) {
+      setGovError(err instanceof Error ? err.message : 'Retention purge failed.');
+    } finally {
+      setPurging(false);
+    }
+  };
+
   return (
     <div className="h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-6">
       <div className="max-w-6xl mx-auto space-y-6">
-        {/* Section 1: Real Measured Workspace Savings Ledger */}
+        {/* Section 1: MEASURED Live SQLite Telemetry */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
           <div className="flex flex-wrap items-start justify-between gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
             <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Measured Token Savings — {project.name}
+              <div className="text-[11px] font-mono font-semibold text-emerald-700 dark:text-emerald-400 uppercase tracking-wider">
+                Measured · Live SQLite Telemetry (n = {savingsSummary.totalCalls})
+              </div>
+              <h2 className="mt-0.5 text-base font-semibold text-slate-900 dark:text-slate-100">
+                Net Measured Token Accounting — {project.name}
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Recorded directly from every live <code className="font-mono">assemble_context</code> REST and MCP request in this workspace.
+                Tokenizer: <code className="font-mono">{savingsSummary.tokenizer}</code> · Retrieval:{' '}
+                <code className="font-mono">{savingsSummary.retrievalMethod}</code>
               </p>
             </div>
             <button
@@ -182,87 +281,96 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
           <div className="mt-5 grid grid-cols-2 lg:grid-cols-4 gap-6">
             <div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Full-History Footprint
+                Full Workspace Text
               </div>
               <div className="mt-1 text-xl font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
                 {savingsSummary.currentHistoryTokens.toLocaleString()}{' '}
                 <span className="text-xs font-normal text-slate-500">tok</span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                Replayed per call without graph memory
+                Total nodes + interactions in DB
               </div>
             </div>
 
             <div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Logged Assemblies
+                Gross Tokens Avoided
               </div>
               <div className="mt-1 text-xl font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                {savingsSummary.totalCalls.toLocaleString()}
+                {savingsSummary.totalTokensSaved.toLocaleString()}{' '}
+                <span className="text-xs font-normal text-slate-500">tok</span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                MCP &amp; REST requests metered in SQLite
+                Across {savingsSummary.totalCalls} logged calls
               </div>
             </div>
 
             <div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Cumulative Tokens Saved
+                Extraction LLM Overhead
               </div>
-              <div className="mt-1 text-xl font-mono font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-                {savingsSummary.totalTokensSaved.toLocaleString()}{' '}
+              <div className="mt-1 text-xl font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-400">
+                -{savingsSummary.totalExtractionTokensSpent.toLocaleString()}{' '}
                 <span className="text-xs font-normal">tok</span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {savingsSummary.totalAssembledTokens.toLocaleString()} sent vs.{' '}
-                {savingsSummary.totalFullTokens.toLocaleString()} full
+                Tokens spent compiling interactions
               </div>
             </div>
 
             <div>
               <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                Average Reduction
+                Net Measured Savings
               </div>
-              <div className="mt-1 text-xl font-mono font-semibold tabular-nums text-blue-600 dark:text-blue-400">
-                {savingsSummary.totalCalls > 0 ? `${savingsSummary.avgReductionPercent}%` : '—'}
+              <div
+                className={`mt-1 text-xl font-mono font-semibold tabular-nums ${
+                  savingsSummary.netTokensSaved >= 0
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : 'text-red-600 dark:text-red-400'
+                }`}
+              >
+                {savingsSummary.netTokensSaved.toLocaleString()}{' '}
+                <span className="text-xs font-normal">tok</span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                 {savingsSummary.totalCalls > 0
-                  ? 'Measured input token compression'
-                  : 'Assemble a packet to log first event'}
+                  ? `Gross avg packet reduction: ${savingsSummary.avgReductionPercent}%`
+                  : 'Run assemble_context to record first sample'}
               </div>
             </div>
           </div>
         </section>
 
-        {/* Section 2: AI Model Cost Optimization Calculator */}
+        {/* Section 2: PROJECTED Hypothetical Sensitivity Calculator */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
           <div className="flex flex-wrap items-start justify-between gap-4">
             <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                AI Model Cost Optimization Model
+              <div className="text-[11px] font-mono font-semibold text-amber-700 dark:text-amber-400 uppercase tracking-wider">
+                Projected · Hypothetical Sensitivity Model (Not Measured Billing)
+              </div>
+              <h2 className="mt-0.5 text-base font-semibold text-slate-900 dark:text-slate-100">
+                Net Input-Token Sensitivity Calculator
               </h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
-                Estimate monthly input-token spend when sending full session history versus strict AnchorGraph context packets.
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed max-w-3xl">
+                Real savings depend on what fraction of turns would otherwise replay long history and how much you spend on write-time extraction. Adjust every assumption below; extraction writes are priced at Flash-tier ($0.30/1M input).
               </p>
             </div>
             <div className="text-xs font-mono tabular-nums text-slate-600 dark:text-slate-400">
-              <span>{calculator.reductionPct}% token reduction</span>
+              <span>Net {calculator.netReductionPct}% vs. baseline</span>
               <span aria-hidden="true"> · </span>
               <span>
-                {(calculator.savedMonthlyTokens / 1_000_000).toLocaleString(undefined, {
+                {(calculator.netSavedMonthlyTokens / 1_000_000).toLocaleString(undefined, {
                   maximumFractionDigits: 1,
                 })}
-                M tokens avoided / mo
+                M net tok / mo
               </span>
             </div>
           </div>
 
-          {/* Interactive Controls */}
           <div className="mt-5 grid grid-cols-1 md:grid-cols-3 gap-4 pb-5 border-b border-slate-100 dark:border-slate-800">
             <div>
               <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1.5">
-                Monthly Agent Requests
+                Total Monthly Agent Turns
               </label>
               <div className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-slate-800/80 rounded-md">
                 {REQUEST_PRESETS.map((preset) => (
@@ -283,32 +391,21 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-1.5">
-                <label
-                  htmlFor="avg-history-tokens"
-                  className="text-[11px] font-medium text-slate-600 dark:text-slate-400"
-                >
-                  Avg Full History / Request (tokens)
-                </label>
-                {savingsSummary.currentHistoryTokens >= 200 && (
-                  <button
-                    type="button"
-                    onClick={() => setAvgHistoryTokens(savingsSummary.currentHistoryTokens)}
-                    className="text-[11px] font-medium text-blue-600 dark:text-blue-400 hover:underline"
-                  >
-                    Use workspace ({savingsSummary.currentHistoryTokens.toLocaleString()})
-                  </button>
-                )}
-              </div>
+              <label
+                htmlFor="replay-pct"
+                className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1.5"
+              >
+                % of Turns That Replay Long History ({replayPct}% = {calculator.impactedRequests.toLocaleString()} turns)
+              </label>
               <input
-                id="avg-history-tokens"
-                type="number"
-                min={200}
-                max={200000}
-                step={500}
-                value={avgHistoryTokens}
-                onChange={(e) => setAvgHistoryTokens(Number(e.target.value) || 200)}
-                className="w-full px-3 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600/30 focus:border-blue-600"
+                id="replay-pct"
+                type="range"
+                min={5}
+                max={100}
+                step={5}
+                value={replayPct}
+                onChange={(e) => setReplayPct(Number(e.target.value))}
+                className="w-full accent-blue-600"
               />
             </div>
 
@@ -333,18 +430,74 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                 ))}
               </div>
             </div>
+
+            <div>
+              <label
+                htmlFor="avg-history-tokens"
+                className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+              >
+                Avg Replayed History / Turn (tokens)
+              </label>
+              <input
+                id="avg-history-tokens"
+                type="number"
+                min={200}
+                max={200000}
+                step={500}
+                value={avgHistoryTokens}
+                onChange={(e) => setAvgHistoryTokens(Number(e.target.value) || 200)}
+                className="w-full px-3 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="extraction-writes"
+                className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+              >
+                LLM Extraction Writes / mo
+              </label>
+              <input
+                id="extraction-writes"
+                type="number"
+                min={0}
+                max={1000000}
+                step={500}
+                value={monthlyExtractionWrites}
+                onChange={(e) => setMonthlyExtractionWrites(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full px-3 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="extraction-tokens"
+                className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1"
+              >
+                Avg Extraction Tokens / Write
+              </label>
+              <input
+                id="extraction-tokens"
+                type="number"
+                min={0}
+                max={20000}
+                step={100}
+                value={avgExtractionTokens}
+                onChange={(e) => setAvgExtractionTokens(Math.max(0, Number(e.target.value) || 0))}
+                className="w-full px-3 py-1.5 text-xs font-mono tabular-nums bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+              />
+            </div>
           </div>
 
-          {/* Model Pricing Comparison Table */}
           <div className="mt-4 overflow-x-auto">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 pr-4">AI Model Tier</th>
+                  <th className="py-2.5 pr-4">Model Tier (Input Only)</th>
                   <th className="py-2.5 px-4 text-right">Input $/1M</th>
-                  <th className="py-2.5 px-4 text-right">Full History / mo</th>
-                  <th className="py-2.5 px-4 text-right">AnchorGraph / mo</th>
-                  <th className="py-2.5 pl-4 text-right">Monthly Savings</th>
+                  <th className="py-2.5 px-4 text-right">Baseline / mo</th>
+                  <th className="py-2.5 px-4 text-right">Packet + Extraction / mo</th>
+                  <th className="py-2.5 pl-4 text-right">Projected Net Delta</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800 text-xs">
@@ -362,13 +515,19 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                       ${row.inputPerMillionUsd.toFixed(2)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                      {formatUsd(row.fullCost)}
+                      {formatUsd(row.baselineCost)}
                     </td>
                     <td className="py-3 px-4 text-right font-mono tabular-nums text-slate-900 dark:text-slate-100 font-medium">
-                      {formatUsd(row.assembledCost)}
+                      {formatUsd(row.totalCost)}
                     </td>
-                    <td className="py-3 pl-4 text-right font-mono tabular-nums font-semibold text-emerald-700 dark:text-emerald-400">
-                      {formatUsd(row.savedCost)}
+                    <td
+                      className={`py-3 pl-4 text-right font-mono tabular-nums font-semibold ${
+                        row.netSavedCost >= 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-red-600 dark:text-red-400'
+                      }`}
+                    >
+                      {formatUsd(row.netSavedCost)}
                     </td>
                   </tr>
                 ))}
@@ -377,19 +536,196 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
           </div>
         </section>
 
-        {/* Section 3: Permanent Memory Across 8 Industries */}
+        {/* Section 3: Governance — Audit Trail, GDPR Identity Hard-Delete & Retention Purge */}
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-5">
+          <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              Versioned Memory Governance: Audit Trail, Hard Delete &amp; Retention
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Memories are versioned with supersede audit trails and support permanent hard-deletion per identity (GDPR right-to-erasure) and age-based retention purges.
+            </p>
+          </div>
+
+          {govMessage && (
+            <div className="p-3 rounded-md bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 text-xs text-emerald-800 dark:text-emerald-300">
+              {govMessage}
+            </div>
+          )}
+          {govError && (
+            <div className="p-3 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
+              {govError}
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {/* Hard Delete Identity (GDPR Erasure) */}
+            <form
+              onSubmit={handleEraseSubmit}
+              className="p-4 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-3"
+            >
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                <Trash2 className="w-3.5 h-3.5 text-red-600 dark:text-red-400" />
+                Hard Delete Identity Scope (Permanent Erasure)
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Permanently deletes all nodes, FTS5/vector indexes, interactions, MCP logs, and savings records belonging to an identity in this workspace.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {isAdmin ? (
+                  <select
+                    value={eraseUser}
+                    onChange={(e) => setEraseUser(e.target.value)}
+                    className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
+                  >
+                    {Array.from(new Set([authenticatedUserId, ...identities])).map((u) => (
+                      <option key={u} value={u}>
+                        {u}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <div className="px-2.5 py-1.5 text-xs font-mono bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded text-slate-700 dark:text-slate-300 truncate">
+                    {authenticatedUserId}
+                  </div>
+                )}
+                <input
+                  type="text"
+                  value={eraseReason}
+                  onChange={(e) => setEraseReason(e.target.value)}
+                  placeholder="Erasure ticket / reason"
+                  className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={erasing}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-red-300 dark:border-red-900 text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50 disabled:opacity-50"
+              >
+                {erasing && <Loader2 className="w-3 h-3 animate-spin" />}
+                Hard Delete Identity Data
+              </button>
+            </form>
+
+            {/* Retention Policy Purge (Admin Only) */}
+            <form
+              onSubmit={handlePurgeSubmit}
+              className="p-4 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-3"
+            >
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                Retention Policy Purge {isAdmin ? '' : '(Admin Only)'}
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                Purge expired memories older than N days from SQLite and search indexes.
+              </p>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="number"
+                  min={1}
+                  max={3650}
+                  value={purgeDays}
+                  onChange={(e) => setPurgeDays(Number(e.target.value) || 90)}
+                  disabled={!isAdmin}
+                  className="px-2.5 py-1.5 text-xs font-mono bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                />
+                <input
+                  type="text"
+                  value={purgeReason}
+                  onChange={(e) => setPurgeReason(e.target.value)}
+                  disabled={!isAdmin}
+                  placeholder="Retention policy note"
+                  className="px-2.5 py-1.5 text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded text-slate-900 dark:text-slate-100 disabled:opacity-50"
+                />
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-[11px] text-slate-600 dark:text-slate-400 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={purgeSupersededOnly}
+                    onChange={(e) => setPurgeSupersededOnly(e.target.checked)}
+                    disabled={!isAdmin}
+                    className="rounded border-slate-300 text-blue-600"
+                  />
+                  Superseded nodes only
+                </label>
+                <button
+                  type="submit"
+                  disabled={!isAdmin || purging}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-50"
+                >
+                  {purging && <Loader2 className="w-3 h-3 animate-spin" />}
+                  Run Purge
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {/* Immutable Audit Events Table */}
+          <div>
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                Audit Log (Supersedes, Cross-Scope Reads, Erasures, Token Lifecycle)
+              </h3>
+              <span className="text-[11px] font-mono tabular-nums text-slate-400">
+                {auditEvents.length} events
+              </span>
+            </div>
+            {auditEvents.length === 0 ? (
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                No governance events recorded yet.
+              </p>
+            ) : (
+              <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] text-slate-500 dark:text-slate-400">
+                      <th className="py-2 px-3">Action</th>
+                      <th className="py-2 px-3">Actor</th>
+                      <th className="py-2 px-3">Target</th>
+                      <th className="py-2 px-3">Reason / Change</th>
+                      <th className="py-2 px-3 text-right">Timestamp</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                    {auditEvents.slice(0, 25).map((ev) => (
+                      <tr key={ev.id}>
+                        <td className="py-2 px-3 font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                          {ev.action}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {ev.actorUserId}
+                        </td>
+                        <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                          {ev.targetUserId || ev.targetNodeId || '—'}
+                        </td>
+                        <td className="py-2 px-3 text-slate-600 dark:text-slate-400 max-w-md truncate">
+                          {ev.reason || ev.newValue || '—'}
+                        </td>
+                        <td className="py-2 px-3 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">
+                          {formatTimestamp(ev.createdAt)}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Section 4: Optional Sample Workspaces vs. Regulated Design Concepts */}
         <section className="space-y-4">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Permanent Memory Across Industries
+                Optional Sample Workspaces
               </h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Launch a pre-seeded knowledge graph with strict identity isolation and fact superseding for any regulated or commercial AI agent vertical.
+                Optional sample graphs to inspect versioned memory and token-budgeted assembly. Your default workspace always starts empty.
               </p>
             </div>
             <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-              {templates.length || 8} vertical blueprints
+              {launchableTemplates.length} launchable samples
             </span>
           </div>
 
@@ -399,24 +735,18 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
             </div>
           )}
 
-          {templatesError && (
-            <div className="p-3 rounded-md bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900 text-xs text-red-700 dark:text-red-300">
-              {templatesError}
-            </div>
-          )}
-
           {templatesLoading ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
               {[0, 1, 2, 3].map((k) => (
                 <div
                   key={k}
-                  className="h-44 rounded-lg bg-slate-200/60 dark:bg-slate-800/50 animate-pulse"
+                  className="h-40 rounded-lg bg-slate-200/60 dark:bg-slate-800/50 animate-pulse"
                 />
               ))}
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {templates.map((tpl) => {
+              {launchableTemplates.map((tpl) => {
                 const Icon = DOMAIN_ICONS[tpl.domain] ?? Code2;
                 const isLaunching = launchingDomain === tpl.domain;
                 return (
@@ -444,16 +774,15 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                           className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-slate-200 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors whitespace-nowrap shrink-0"
                         >
                           {isLaunching && <Loader2 className="w-3 h-3 animate-spin" />}
-                          {isLaunching ? 'Creating…' : 'Launch Workspace'}
+                          {isLaunching ? 'Creating…' : 'Launch Sample'}
                         </button>
                       </div>
-
                       <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                         {tpl.tagline}
                       </p>
                     </div>
 
-                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1.5 text-[11px]">
+                    <div className="pt-3 border-t border-slate-100 dark:border-slate-800 space-y-1 text-[11px]">
                       <div className="flex items-baseline gap-2">
                         <span className="font-medium text-slate-500 dark:text-slate-400 shrink-0">
                           Identity scope
@@ -476,88 +805,57 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
               })}
             </div>
           )}
+
+          {/* Regulated Verticals: Explicitly Design Concepts Only */}
+          {designOnlyTemplates.length > 0 && (
+            <div className="bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/80 rounded-lg p-5 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-semibold text-amber-900 dark:text-amber-300">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                Design Concepts Only — Needs Compliance Review (Not Certified for Regulated Production)
+              </div>
+              <p className="text-xs text-amber-800/90 dark:text-amber-300/90 leading-relaxed">
+                Healthcare (HIPAA) and Defense (FedRAMP / IL4–IL6) are intentionally disabled from one-click launch. AnchorGraph currently runs on local SQLite without KMS envelope encryption, signed BAAs, FIPS 140-3 crypto modules, or mandatory access control (MAC) clearance enforcement.
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {designOnlyTemplates.map((tpl) => {
+                  const Icon = DOMAIN_ICONS[tpl.domain] ?? Shield;
+                  return (
+                    <div
+                      key={tpl.domain}
+                      className="p-3.5 rounded-md bg-white/80 dark:bg-slate-900/80 border border-amber-200/80 dark:border-amber-900/60 space-y-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                          <Icon className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400" />
+                          {tpl.title}
+                        </span>
+                        <span className="text-[10px] font-mono text-amber-700 dark:text-amber-400">
+                          Design concept
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {tpl.complianceNote || tpl.tagline}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
         </section>
 
-        {/* Section 4: Key Features & Multi-Agent Use Cases */}
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-5">
-          <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
-            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Key Features &amp; Production Use Cases
-            </h2>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              Model-agnostic permanent memory engineered for coding IDEs, ChatGPT, LangGraph, CrewAI, and enterprise autonomous agents.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-5 text-xs">
-            <div className="space-y-1">
-              <h3 className="font-semibold text-slate-900 dark:text-slate-100">
-                Flat-Budget Token Assembly
-              </h3>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Packs only current, high-signal graph nodes within a strict token ceiling instead of re-sending unbounded session histories on every turn.
-              </p>
-            </div>
-
-            <div className="space-y-1">
-              <h3 className="font-semibold text-slate-900 dark:text-slate-100">
-                Bring Your Own AI Provider
-              </h3>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Runs on OpenAI, Gemini, Google Vertex AI, AWS Bedrock, Groq, OpenRouter, DeepSeek, Cloudflare Workers AI, Ollama/vLLM, or zero-key local SQLite mode.
-              </p>
-            </div>
-
-            <div className="space-y-1">
-              <h3 className="font-semibold text-slate-900 dark:text-slate-100">
-                Strict Identity Isolation &amp; Freshness
-              </h3>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Scopes every record by user, patient, account, or tenant ID while automatically superseding contradicted facts with directed <code className="font-mono">SUPERSEDES</code> edges.
-              </p>
-            </div>
-
-            <div className="space-y-1">
-              <h3 className="font-semibold text-slate-900 dark:text-slate-100">
-                LangGraph &amp; CrewAI Pipelines
-              </h3>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Drop a 2-call memory wrapper (<code className="font-mono">/assemble</code> + <code className="font-mono">/interactions</code>) or native MCP adapter into multi-agent Python graphs to cut token bills by 70–95%.
-              </p>
-            </div>
-
-            <div className="space-y-1">
-              <h3 className="font-semibold text-slate-900 dark:text-slate-100">
-                Cross-Agent Coding Continuity
-              </h3>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Move seamlessly between Antigravity, Hermes, OpenClaw, Claude Code, OpenCode, Cursor, Pi, Muse Code, ChatGPT, and Grok with zero forgotten invariants.
-              </p>
-            </div>
-
-            <div className="space-y-1">
-              <h3 className="font-semibold text-slate-900 dark:text-slate-100">
-                Regulated Vertical Memory
-              </h3>
-              <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                Ready for Healthcare longitudinal charts, Defense clearance compartments, Education IEP tracking, E-Commerce profiles, Sales deal rooms, Marketing guidelines, and Support SLAs.
-              </p>
-            </div>
-          </div>
-        </section>
-
-        {/* Section 5: Deployment — Self-Hosted Open Source vs. Planned Cloud */}
+        {/* Section 5: Licensing & Deployment Model */}
         <section className="grid grid-cols-1 md:grid-cols-2 gap-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 flex flex-col justify-between gap-4">
             <div className="space-y-2">
               <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
-                Available Now · AGPL-3.0 Open Source
+                Self-Hosted · Server AGPL-3.0 / Client SDKs MIT
               </div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Self-Hosted AnchorGraph (GitHub &amp; Docker)
+                Open-Source Server + Permissive MIT SDKs
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Run locally or inside your own VPC with Docker Compose, SQLite WAL persistence, and any AI provider key (OpenAI, Gemini, Vertex, Bedrock, Groq, OpenRouter, DeepSeek, Cloudflare, or Ollama). Connects 22+ agents including ChatGPT, LangGraph, CrewAI, Hermes, OpenClaw, Claude Code, OpenCode, Pi, and custom harnesses.
+                The AnchorGraph server is licensed under AGPL-3.0 so hosted improvements stay open, while the TypeScript and Python client SDKs under <code className="font-mono">sdks/</code> are licensed under MIT so teams can embed them into proprietary products without copyleft friction.
               </p>
             </div>
             <div>
@@ -566,7 +864,7 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                 onClick={onGoToMcp}
                 className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 hover:underline"
               >
-                Open Self-Host &amp; MCP Configuration
+                Open Scoped Tokens &amp; MCP Configuration
                 <ArrowRight className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -575,17 +873,17 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 flex flex-col justify-between gap-4">
             <div className="space-y-2">
               <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                Roadmap · Managed Monthly Subscription
+                Roadmap · Commercial Managed Tier
               </div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                AnchorGraph Cloud (Upcoming)
+                AnchorGraph Cloud (Planned)
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                Planned hosted tier for teams that want zero-ops permanent memory: managed multi-region graph storage, SSO/SAML identity enforcement, org-wide token savings analytics, and point-in-time graph snapshots.
+                Planned commercial managed offering for teams needing multi-region Postgres/pgvector storage, OIDC/SAML SSO, KMS encryption, and commercial licensing.
               </p>
             </div>
             <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-              100% schema-compatible with self-hosted JSON snapshots
+              Portable JSON export schema compatible with self-hosted SQLite
             </div>
           </div>
         </section>
