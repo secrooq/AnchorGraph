@@ -274,12 +274,6 @@ ensureColumn('audit_events', 'prev_hash', "TEXT NOT NULL DEFAULT 'genesis'");
 ensureColumn('audit_events', 'event_hash', "TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
-  CREATE TABLE IF NOT EXISTS deployment_secrets (
-    key TEXT PRIMARY KEY,
-    value TEXT NOT NULL,
-    created_at TEXT NOT NULL
-  );
-
   CREATE INDEX IF NOT EXISTS idx_nodes_user ON nodes(project_id, user_id);
   CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(project_id, status);
 
@@ -630,7 +624,9 @@ function mapInteraction(row: InteractionRow): InteractionRecord {
   };
 }
 
-let cachedAuditHmacKey: Buffer | null = null;
+// Ephemeral in-memory fallback when no env secret is set.
+// Never stored inside data/anchorgraph.db or any export so DB backups cannot leak the HMAC key.
+const EPHEMERAL_AUDIT_HMAC_KEY = crypto.randomBytes(32);
 
 function getAuditHmacKey(): Buffer {
   const envSecret = (
@@ -644,27 +640,7 @@ function getAuditHmacKey(): Buffer {
       .update(`anchorgraph:audit-actor-hmac-v1:${envSecret}`, 'utf8')
       .digest();
   }
-  if (cachedAuditHmacKey) return cachedAuditHmacKey;
-
-  const existing = db
-    .prepare('SELECT value FROM deployment_secrets WHERE key = ?')
-    .get('audit_hmac_key') as { value: string } | undefined;
-  if (existing?.value) {
-    cachedAuditHmacKey = Buffer.from(existing.value, 'hex');
-    return cachedAuditHmacKey;
-  }
-
-  const generated = crypto.randomBytes(32).toString('hex');
-  db.prepare(
-    `INSERT OR IGNORE INTO deployment_secrets (key, value, created_at)
-     VALUES ('audit_hmac_key', ?, ?)`
-  ).run(generated, new Date().toISOString());
-
-  const persisted = db
-    .prepare('SELECT value FROM deployment_secrets WHERE key = ?')
-    .get('audit_hmac_key') as { value: string };
-  cachedAuditHmacKey = Buffer.from(persisted.value, 'hex');
-  return cachedAuditHmacKey;
+  return EPHEMERAL_AUDIT_HMAC_KEY;
 }
 
 export function hashAuditIdentity(value: string): string {
