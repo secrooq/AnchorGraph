@@ -71,7 +71,16 @@ LLM costs spike in multi-session engineering work for two reasons: **replaying h
 
 - **Hard Token Budget on Every Read (`0` retrieval API cost):** Instead of re-sending 5,000–20,000+ tokens of past conversation and files on each turn, `assemble_context` runs locally in SQLite (<10 ms, zero embedding API calls) and packs only the highest-ranked `current` facts + 1-hop dependencies inside your `tokenBudget` (e.g., `800` tokens).
 - **Cheap-Model Write Compilation:** Optional LLM extraction (`POST /interactions/preview`) runs *only* on write turns when compiling new memories—and can be backed by a low-cost Flash/mini model (`gemini-2.5-flash`, `gpt-4.1-mini`, `deepseek-chat`, Groq, etc.) while your main agent runs on a frontier reasoning model.
-- **Honest Cost Math (No Inflated Claims):** Gross token savings are highest on long-running workflows that would otherwise replay large histories (`55.6%–95.7%` gross packet reduction vs. naive full-history replay in our benchmark below). Real-world **net** savings depend on how much history your agent replays, whether your LLM provider already gives prompt-caching discounts, and how often you run write-turn extraction. AnchorGraph tracks both **gross avoided tokens** and **extraction LLM overhead** live in its **Cost & Token ROI** dashboard so you can measure real net savings on your own workload.
+- **Honest Cost Math (No Inflated Claims):** Gross token savings are highest on long-running workflows that would otherwise replay large histories (`55.6%–95.7%` gross packet reduction vs. naive full-history replay in our benchmark below). Real-world **net** savings depend on how much history your agent replays, whether your LLM provider already gives prompt-caching discounts, and how often you run write-turn extraction. AnchorGraph tracks both **gross avoided tokens** and **extraction LLM overhead** live in its **Cost & Token ROI** dashboard and sensitivity calculator so you can model real net savings for your own workload.
+
+### 4. Honest Fit & Current Limits
+
+| Area | What AnchorGraph Delivers Today |
+| :--- | :--- |
+| **Best for** | Coding teams, versioned architectural decisions, file/repository constraints, code symbols, and file paths—where deterministic lexical + graph retrieval scores **100% Recall@5** in our fixed-seed eval. |
+| **Known retrieval limit** | Heavily paraphrased natural-language queries with no keyword overlap score **62.5% Recall@5** (`75.0%` Recall@8) in our held-out paraphrase eval. AnchorGraph is a **lexical + graph** engine (SQLite FTS5 + FNV-1a trigrams + 1-hop graph), not a neural semantic embedding database. |
+| **Cost savings** | Reported packet reductions are **gross** vs. naive full-history replay, not a guaranteed fixed ROI. Real **net** savings depend on how much history you would otherwise replay minus write-turn extraction overhead—use the in-app **Cost & Token ROI** calculator to see the exact split. |
+| **Not ready for** | Regulated Healthcare (HIPAA/PHI) or Defense (FedRAMP/CMMC/ITAR) production workloads, enterprise SSO/SAML, or multi-region managed cloud hosting. Those remain design concepts / future roadmap items. |
 
 ---
 
