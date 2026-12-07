@@ -2124,6 +2124,22 @@ async function startServer() {
   const port = Number(process.env.PORT || 3000);
   const isProd = process.env.NODE_ENV === 'production';
 
+  if (isProd) {
+    const hasAuditOrSessionSecret = Boolean(
+      (process.env.ANCHORGRAPH_AUDIT_HMAC_SECRET || '').trim() ||
+        (process.env.ANCHORGRAPH_SESSION_SECRET || '').trim()
+    );
+    if (!hasAuditOrSessionSecret) {
+      const msg =
+        '[AnchorGraph] WARNING: Running in NODE_ENV=production without ANCHORGRAPH_AUDIT_HMAC_SECRET or ANCHORGRAPH_SESSION_SECRET. ' +
+        'Ephemeral in-memory HMAC keys will rotate on every restart and break cross-restart audit pseudonym linkage.';
+      console.error(msg);
+      if (process.env.ANCHORGRAPH_REQUIRE_ENV_SECRETS === 'true') {
+        process.exit(1);
+      }
+    }
+  }
+
   if (!isProd) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
