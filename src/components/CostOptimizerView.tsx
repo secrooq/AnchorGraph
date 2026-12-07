@@ -669,10 +669,10 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
               <div>
                 <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Tamper-Evident Audit Log (Hashed Identities · No Raw Memory Content)
+                  Tamper-Evident Audit Log (HMAC-SHA256 Pseudonymous Identities · No Raw Memory Content)
                 </h3>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  Records supersedes, cross-scope reads/exports, token issuance/revocation, erasures, and retention purges.
+                  Actor/target emails use keyed HMAC-SHA256 (per-deployment secret); events are linked by a SHA-256 hash chain.
                 </p>
               </div>
               <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
@@ -698,8 +698,8 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] text-slate-500 dark:text-slate-400">
                       <th className="py-2 px-3">Action</th>
-                      <th className="py-2 px-3">Actor Hash</th>
-                      <th className="py-2 px-3">Target Hash / ID</th>
+                      <th className="py-2 px-3">Actor HMAC</th>
+                      <th className="py-2 px-3">Target HMAC / ID</th>
                       <th className="py-2 px-3">Reason / Metadata</th>
                       <th className="py-2 px-3">Hash Chain</th>
                       <th className="py-2 px-3 text-right">Timestamp</th>
@@ -712,14 +712,21 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                           {ev.action}
                         </td>
                         <td
-                          title={`SHA-256 pseudonymous hash (${ev.actorHash})`}
+                          title={`Keyed HMAC-SHA256 pseudonymous actor hash (${ev.actorHash})`}
                           className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap"
                         >
-                          sha256:{ev.actorHash.slice(0, 10)}
+                          hmac:{ev.actorHash.slice(0, 12)}
                         </td>
-                        <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap">
+                        <td
+                          title={
+                            ev.targetUserHash
+                              ? `Keyed HMAC-SHA256 pseudonymous target hash (${ev.targetUserHash})`
+                              : undefined
+                          }
+                          className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                        >
                           {ev.targetUserHash
-                            ? `sha256:${ev.targetUserHash.slice(0, 10)}`
+                            ? `hmac:${ev.targetUserHash.slice(0, 12)}`
                             : ev.targetNodeId || '—'}
                         </td>
                         <td className="py-2 px-3 text-slate-600 dark:text-slate-400 max-w-sm truncate">

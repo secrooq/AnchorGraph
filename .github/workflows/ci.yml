@@ -29,7 +29,7 @@ jobs:
       - name: Production Vite build
         run: npm run build
 
-      - name: Run 25-question fixed-seed eval & security suite
+      - name: Run fixed-seed + paraphrase eval & security suite
         run: npm run eval
 
       - name: Run retrieval & isolation benchmark

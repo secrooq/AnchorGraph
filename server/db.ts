@@ -274,6 +274,12 @@ ensureColumn('audit_events', 'prev_hash', "TEXT NOT NULL DEFAULT 'genesis'");
 ensureColumn('audit_events', 'event_hash', "TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
+  CREATE TABLE IF NOT EXISTS deployment_secrets (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+
   CREATE INDEX IF NOT EXISTS idx_nodes_user ON nodes(project_id, user_id);
   CREATE INDEX IF NOT EXISTS idx_nodes_status ON nodes(project_id, status);
 
@@ -624,8 +630,51 @@ function mapInteraction(row: InteractionRow): InteractionRecord {
   };
 }
 
-function hashAuditIdentity(value: string): string {
-  return crypto.createHash('sha256').update(value.trim().toLowerCase(), 'utf8').digest('hex').slice(0, 16);
+let cachedAuditHmacKey: Buffer | null = null;
+
+function getAuditHmacKey(): Buffer {
+  const envSecret = (
+    process.env.ANCHORGRAPH_AUDIT_HMAC_SECRET ||
+    process.env.ANCHORGRAPH_SESSION_SECRET ||
+    ''
+  ).trim();
+  if (envSecret && !/^MY_[A-Z0-9_]+$/.test(envSecret)) {
+    return crypto
+      .createHash('sha256')
+      .update(`anchorgraph:audit-actor-hmac-v1:${envSecret}`, 'utf8')
+      .digest();
+  }
+  if (cachedAuditHmacKey) return cachedAuditHmacKey;
+
+  const existing = db
+    .prepare('SELECT value FROM deployment_secrets WHERE key = ?')
+    .get('audit_hmac_key') as { value: string } | undefined;
+  if (existing?.value) {
+    cachedAuditHmacKey = Buffer.from(existing.value, 'hex');
+    return cachedAuditHmacKey;
+  }
+
+  const generated = crypto.randomBytes(32).toString('hex');
+  db.prepare(
+    `INSERT OR IGNORE INTO deployment_secrets (key, value, created_at)
+     VALUES ('audit_hmac_key', ?, ?)`
+  ).run(generated, new Date().toISOString());
+
+  const persisted = db
+    .prepare('SELECT value FROM deployment_secrets WHERE key = ?')
+    .get('audit_hmac_key') as { value: string };
+  cachedAuditHmacKey = Buffer.from(persisted.value, 'hex');
+  return cachedAuditHmacKey;
+}
+
+export function hashAuditIdentity(value: string): string {
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return '';
+  return crypto
+    .createHmac('sha256', getAuditHmacKey())
+    .update(`actor:${normalized}`, 'utf8')
+    .digest('hex')
+    .slice(0, 24);
 }
 
 function computeAuditHash(fields: {

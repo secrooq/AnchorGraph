@@ -55,7 +55,7 @@ AnchorGraph is a local-first, self-hostable knowledge graph memory server (SQLit
 
 1. **First-Run Admin Claim:** On a fresh database (when `ANCHORGRAPH_ADMIN_PASSWORD` is unset), AnchorGraph boots into a one-time Admin Claim screen. The password is salted and hashed with `crypto.scrypt` in SQLite `admin_credentials` and locked once claimed (subsequent claim attempts return `409 Conflict`). In production, set `ANCHORGRAPH_ADMIN_PASSWORD` and `ANCHORGRAPH_SESSION_SECRET` via environment variables.
 2. **Scoped Bearer Tokens with Expiry & Audit Logging:** Admins mint per-user Bearer tokens (`ag_tok_...`, shown once, stored only as SHA-256 hashes with an enforced expiry TTL in `api_tokens`). Every issuance and revocation is recorded in the hash-chained `audit_events` table. Every REST and `/mcp` call derives `userId` and `role` strictly from the verified token on the server.
-3. **Audited Cross-Scope Reads & Exports:** Non-admin callers can only read or export their own identity plus `org-shared` records. Admin cross-scope reads (`userId: "all"`) and cross-scope exports (`GET /export?scopeUser=all`) require an explicit written `auditReason`, which is persisted with pseudonymous SHA-256 actor hashes and a tamper-evident SHA-256 hash chain (`prev_hash → event_hash`, zero raw memory text).
+3. **Audited Cross-Scope Reads & Exports:** Non-admin callers can only read or export their own identity plus `org-shared` records. Admin cross-scope reads (`userId: "all"`) and cross-scope exports (`GET /export?scopeUser=all`) require an explicit written `auditReason`, which is persisted with **keyed HMAC-SHA256** actor/target pseudonyms (keyed with `ANCHORGRAPH_AUDIT_HMAC_SECRET` / `ANCHORGRAPH_SESSION_SECRET`, or a persisted 256-bit per-deployment random salt that is never logged or exported—preventing offline dictionary reversal of email addresses) and a tamper-evident SHA-256 hash chain (`prev_hash → event_hash`, zero raw memory text). High-entropy random Bearer tokens (`ag_tok_...`) continue to be stored as SHA-256 hashes.
 4. **In-Memory Browser Sessions:** The web UI keeps session/API Bearer tokens strictly in React memory (never `localStorage` or `sessionStorage`).
 5. **Hard Erasure & Retention:** `DELETE /api/projects/:id/identities/:userId` removes an identity's nodes, interactions, and revokes their active Bearer tokens while recording a hash-chained erasure event. Admins can purge aged non-pinned superseded records via `POST /api/projects/:id/retention/purge`.
 
@@ -141,21 +141,25 @@ const packet = await memory.assembleContext({
 
 All numbers below are reproducible directly from this repository (`npm run eval` and `npm run benchmark`, executed automatically in GitHub Actions CI).
 
-### 1. 25-Question Fixed-Seed Eval Suite (`npm run eval`)
+### 1. Fixed-Seed + Held-Out Paraphrase Eval & Security Suite (`npm run eval`)
 
-Fixed corpus of 70 nodes (5 superseded decision pairs, 10 private user nodes across `alice@eval.dev` and `bob@eval.dev`, 15 shared engineering nodes, and 40 background distractors), tested both in-process and over local loopback HTTP with SHA-256 Bearer authentication and deliberate spoofed `X-AnchorGraph-User` headers:
+Fixed corpus of 70 nodes (5 superseded decision pairs, 10 private user nodes across `alice@eval.dev` and `bob@eval.dev`, 15 shared engineering nodes, and 40 background distractors), tested both in-process and over local loopback HTTP with SHA-256 Bearer authentication and deliberate spoofed `X-AnchorGraph-User` headers. **In-domain lexical queries** and **held-out low-overlap paraphrase queries** are reported separately so you can see both exact-term accuracy and the real-world boundary of lexical retrieval:
 
 | Metric | Measured Result | Notes |
 | :--- | ---: | :--- |
-| **Recall@5** (23 retrieval Qs) | **100.0%** (23/23) | Ground-truth target node inside top-5 results |
-| **Recall@8** (23 retrieval Qs) | **100.0%** (23/23) | Ground-truth target node inside top-8 results |
-| **Mean Reciprocal Rank (MRR)** | **1.000** | 1.000 = target node ranked #1 on every retrieval Q |
-| **Stale Fact Leakage** (25 Qs) | **0.0%** (0 leaks) | Superseded facts excluded by default |
-| **Cross-User Leakage** (50 runs) | **0.0%** (0 leaks) | Includes adversarial cross-user & spoofed-header probes |
-| **In-Process SQLite Latency** | **p50 2.98 ms / p95 4.55 ms** | Direct `assembleScopedContext()` |
-| **End-to-End HTTP + Bearer Latency** | **p50 7.87 ms / p95 11.28 ms** | Loopback HTTP + SHA-256 token lookup + SQLite |
+| **In-Domain Lexical Recall@5** (23 Qs) | **100.0%** (23/23) | Technical terms overlap corpus vocabulary |
+| **In-Domain Lexical Recall@8** (23 Qs) | **100.0%** (23/23) | Ground-truth target node inside top-8 results |
+| **In-Domain Lexical MRR** (23 Qs) | **1.000** | 1.000 = target node ranked #1 on every retrieval Q |
+| **Held-Out Paraphrase Recall@5** (8 Qs) | **62.5%** (5/8) | Low-overlap natural-language phrasing (honest lexical limit) |
+| **Held-Out Paraphrase Recall@8** (8 Qs) | **75.0%** (6/8) | Low-overlap natural-language phrasing (top-8) |
+| **Held-Out Paraphrase MRR** (8 Qs) | **0.597** | Reported separately from technical-term queries |
+| **Stale Fact Leakage** (33 Qs) | **0.0%** (0 leaks) | Superseded facts excluded by default |
+| **Cross-User Leakage** (58 runs) | **0.0%** (0 leaks) | Includes adversarial cross-user & spoofed-header probes |
+| **In-Process SQLite Latency** | **p50 2.61 ms / p95 3.79 ms** | Direct `assembleScopedContext()` |
+| **End-to-End HTTP + Bearer Latency** | **p50 6.75 ms / p95 9.46 ms** | Loopback HTTP + SHA-256 token lookup + SQLite |
+| **Governance & Crypto Checks** | **5 / 5 PASS** | Missing-reason HTTP 400, keyed HMAC-SHA256 actor hashes, SHA-256 hash chain, expired token 401, scoped export isolation |
 
-*Caveat: This is a synthetic fixed-seed engineering corpus with exact/near-lexical technical terms. Because retrieval is lexical (FTS5 BM25 + FNV-1a trigram hash cosine), pure synonym/paraphrase queries without overlapping keywords will score lower than neural dense embeddings.*
+*Honesty Note: AnchorGraph's zero-API retrieval engine (SQLite FTS5 BM25 + 128-dim FNV-1a trigram hash cosine + 1-hop graph) excels when coding agents query with code symbols, file paths, or domain terms (`100%` Recall@5), and drops to `62.5%` Recall@5 / `75.0%` Recall@8 on heavily paraphrased queries with minimal keyword overlap. Do not treat the in-domain lexical score as general semantic recall.*
 
 ### 2. Token-Budget Benchmark vs. Worst-Case Naive Replay (`npm run benchmark`)
 

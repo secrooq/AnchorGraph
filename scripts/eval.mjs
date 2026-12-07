@@ -21,6 +21,7 @@
  * Run: npm run eval
  */
 
+import crypto from 'node:crypto';
 import http from 'node:http';
 import {
   assembleScopedContext,
@@ -30,6 +31,7 @@ import {
   db,
   deleteProject,
   exportProjectSnapshot,
+  hashAuditIdentity,
   recordAuditEvent,
   SHARED_USER_SCOPE,
   supersedeNode,
@@ -634,7 +636,75 @@ function buildEvalCorpus() {
     },
   ];
 
-  return { project, nodes, questions };
+  // Held-out low-overlap paraphrase questions (intentionally avoiding exact file/symbol keywords)
+  const paraphraseQuestions = [
+    {
+      id: 'P01',
+      userId: 'alice@eval.dev',
+      query: 'How do we stop fractional-cent rounding bugs when handling international money?',
+      expectedIds: [nodes.new_bigint_cents.id],
+      forbiddenStaleIds: [nodes.old_float_cents.id],
+      forbiddenOtherUser: 'bob@eval.dev',
+    },
+    {
+      id: 'P02',
+      userId: 'alice@eval.dev',
+      query: 'Why did incoming payment provider callbacks fail authenticity checks before middleware ordering was adjusted?',
+      expectedIds: [nodes.raw_body_mw.id, nodes.sig_bug.id],
+      forbiddenStaleIds: [],
+      forbiddenOtherUser: 'bob@eval.dev',
+    },
+    {
+      id: 'P03',
+      userId: 'alice@eval.dev',
+      query: 'How do containers finish in-flight web traffic cleanly before shutting down during a rollout?',
+      expectedIds: [nodes.k8s_graceful.id],
+      forbiddenStaleIds: [],
+      forbiddenOtherUser: 'bob@eval.dev',
+    },
+    {
+      id: 'P04',
+      userId: 'alice@eval.dev',
+      query: 'How do we throttle noisy callers so a single credential cannot overwhelm our endpoints?',
+      expectedIds: [nodes.rate_limit_arch.id],
+      forbiddenStaleIds: [],
+      forbiddenOtherUser: 'bob@eval.dev',
+    },
+    {
+      id: 'P05',
+      userId: 'alice@eval.dev',
+      query: 'How did we stop slow printable customer documents from stalling web checkout requests?',
+      expectedIds: [nodes.new_async_pdf.id],
+      forbiddenStaleIds: [nodes.old_sync_pdf.id],
+      forbiddenOtherUser: 'bob@eval.dev',
+    },
+    {
+      id: 'P06',
+      userId: 'alice@eval.dev',
+      query: 'How did we fix database round-trip explosion when fetching nested bill items?',
+      expectedIds: [nodes.graphql_dataloader.id],
+      forbiddenStaleIds: [],
+      forbiddenOtherUser: 'bob@eval.dev',
+    },
+    {
+      id: 'P07',
+      userId: 'alice@eval.dev',
+      query: 'How do we keep telemetry bills down while still capturing every broken or sluggish request?',
+      expectedIds: [nodes.otel_sampling.id],
+      forbiddenStaleIds: [],
+      forbiddenOtherUser: 'bob@eval.dev',
+    },
+    {
+      id: 'P08',
+      userId: 'alice@eval.dev',
+      query: 'How do we keep downstream partner servers from getting slammed simultaneously after an outage?',
+      expectedIds: [nodes.alice_retry_backoff.id],
+      forbiddenStaleIds: [],
+      forbiddenOtherUser: 'bob@eval.dev',
+    },
+  ];
+
+  return { project, nodes, questions, paraphraseQuestions };
 }
 
 async function runHttpEndToEndLatency(projectId, aliceToken, bobToken, questions) {
@@ -776,7 +846,7 @@ async function runHttpEndToEndLatency(projectId, aliceToken, bobToken, questions
 }
 
 async function main() {
-  const { project, questions } = buildEvalCorpus();
+  const { project, questions, paraphraseQuestions } = buildEvalCorpus();
   const aliceIssued = createScopedApiToken({
     label: 'eval-alice',
     userId: 'alice@eval.dev',
@@ -898,34 +968,96 @@ async function main() {
     });
     const exportCrossUserLeaks = (aliceExport?.nodes || []).filter((n) => n.userId === 'bob@eval.dev').length;
 
+    // Evaluate held-out low-overlap paraphrase suite separately (honest lexical retrieval benchmark)
+    let paraRecall5Hits = 0;
+    let paraRecall8Hits = 0;
+    let paraMrrSum = 0;
+    const paraMisses = [];
+    for (const pq of paraphraseQuestions) {
+      const pRes = assembleScopedContext({
+        projectId: project.id,
+        query: pq.query,
+        userId: pq.userId,
+        includeShared: true,
+        includeSuperseded: false,
+        tokenBudget: 850,
+        trackSavings: false,
+      });
+      const pIds = pRes.items.map((item) => item.node.id);
+      for (const item of pRes.items) {
+        if (item.node.status !== 'current' || pq.forbiddenStaleIds.includes(item.node.id)) {
+          staleLeaks += 1;
+        }
+        if (item.node.userId === pq.forbiddenOtherUser) {
+          crossUserLeaks += 1;
+        }
+      }
+      if (pq.expectedIds.some((id) => pIds.slice(0, 5).includes(id))) paraRecall5Hits += 1;
+      if (pq.expectedIds.some((id) => pIds.slice(0, 8).includes(id))) paraRecall8Hits += 1;
+      let bestRank = Infinity;
+      for (const expected of pq.expectedIds) {
+        const idx = pIds.indexOf(expected);
+        if (idx !== -1 && idx + 1 < bestRank) bestRank = idx + 1;
+      }
+      if (Number.isFinite(bestRank)) {
+        paraMrrSum += 1 / bestRank;
+      } else {
+        paraMisses.push(pq.id);
+      }
+    }
+    const paraRecall5Pct = Number(((paraRecall5Hits / paraphraseQuestions.length) * 100).toFixed(1));
+    const paraRecall8Pct = Number(((paraRecall8Hits / paraphraseQuestions.length) * 100).toFixed(1));
+    const paraMrr = Number((paraMrrSum / paraphraseQuestions.length).toFixed(3));
+
+    // Verify actor hashes are keyed HMAC-SHA256 (NOT dictionary-reversible plain SHA-256)
+    const sampleEmail = 'alice@eval.dev';
+    const unsaltedSha = crypto.createHash('sha256').update(sampleEmail, 'utf8').digest('hex');
+    const keyedHmac1 = hashAuditIdentity(sampleEmail);
+    const keyedHmac2 = hashAuditIdentity(sampleEmail);
+    const actorHmacVerified =
+      keyedHmac1.length === 24 &&
+      keyedHmac1 === keyedHmac2 &&
+      !unsaltedSha.startsWith(keyedHmac1);
+
     const recall5Pct = Number(((recallAt5Hits / scorableCount) * 100).toFixed(1));
     const recall8Pct = Number(((recallAt8Hits / scorableCount) * 100).toFixed(1));
     const mrr = Number((mrrSum / scorableCount).toFixed(3));
-    const stalePct = Number(((staleLeaks / questions.length) * 100).toFixed(1));
+    const stalePct = Number(((staleLeaks / (questions.length + paraphraseQuestions.length)) * 100).toFixed(1));
     const crossUserPct = Number(
-      (((crossUserLeaks + httpResult.httpCrossUserLeaks) / (questions.length * 2)) * 100).toFixed(1)
+      (
+        ((crossUserLeaks + httpResult.httpCrossUserLeaks) /
+          (questions.length * 2 + paraphraseQuestions.length)) *
+        100
+      ).toFixed(1)
     );
 
-    console.log('\nAnchorGraph 25-Question Fixed-Seed Evaluation Suite');
+    console.log('\nAnchorGraph Fixed-Seed + Held-Out Paraphrase Evaluation Suite');
     console.log('Engine: SQLite FTS5 BM25 + 128-dim FNV-1a trigram hash cosine (lexical, non-neural) + 1-hop graph');
     console.log('Tokenizer: chars-div-4-heuristic | Corpus: 70 nodes (5 superseded pairs, 10 private user nodes, 40 distractors)\n');
     console.log('| Metric | Result | Notes |');
     console.log('| :--- | ---: | :--- |');
-    console.log(`| Recall@5 (${scorableCount} retrieval Qs) | **${recall5Pct}%** (${recallAt5Hits}/${scorableCount}) | Target fact inside top-5 ranked nodes |`);
-    console.log(`| Recall@8 (${scorableCount} retrieval Qs) | **${recall8Pct}%** (${recallAt8Hits}/${scorableCount}) | Target fact inside top-8 ranked nodes |`);
-    console.log(`| Mean Reciprocal Rank (MRR) | **${mrr}** | 1.000 = target ranked #1 every time |`);
-    console.log(`| Stale Fact Leakage (${questions.length} Qs) | **${stalePct}%** (${staleLeaks} leaks) | Superseded facts excluded by default |`);
-    console.log(`| Cross-User Leakage (${questions.length * 2} runs) | **${crossUserPct}%** (${crossUserLeaks + httpResult.httpCrossUserLeaks} leaks) | Includes adversarial spoofed-header probes |`);
+    console.log(`| Lexical Recall@5 (${scorableCount} in-domain Qs) | **${recall5Pct}%** (${recallAt5Hits}/${scorableCount}) | Technical terms overlap corpus vocabulary |`);
+    console.log(`| Lexical Recall@8 (${scorableCount} in-domain Qs) | **${recall8Pct}%** (${recallAt8Hits}/${scorableCount}) | Target fact inside top-8 ranked nodes |`);
+    console.log(`| Lexical MRR (${scorableCount} in-domain Qs) | **${mrr}** | 1.000 = target ranked #1 every time |`);
+    console.log(`| Held-Out Paraphrase Recall@5 (${paraphraseQuestions.length} Qs) | **${paraRecall5Pct}%** (${paraRecall5Hits}/${paraphraseQuestions.length}) | Low-overlap natural-language phrasing (honest lexical limit) |`);
+    console.log(`| Held-Out Paraphrase Recall@8 (${paraphraseQuestions.length} Qs) | **${paraRecall8Pct}%** (${paraRecall8Hits}/${paraphraseQuestions.length}) | Low-overlap natural-language phrasing (top-8) |`);
+    console.log(`| Held-Out Paraphrase MRR (${paraphraseQuestions.length} Qs) | **${paraMrr}** | Reported separately from exact-term queries |`);
+    console.log(`| Stale Fact Leakage (${questions.length + paraphraseQuestions.length} Qs) | **${stalePct}%** (${staleLeaks} leaks) | Superseded facts excluded by default |`);
+    console.log(`| Cross-User Leakage (${questions.length * 2 + paraphraseQuestions.length} runs) | **${crossUserPct}%** (${crossUserLeaks + httpResult.httpCrossUserLeaks} leaks) | Includes adversarial spoofed-header probes |`);
     console.log(`| In-Process SQLite Latency | p50 **${inProcP50} ms** / p95 **${inProcP95} ms** | Direct assembleScopedContext() |`);
     console.log(`| End-to-End HTTP + Bearer Latency | p50 **${httpResult.p50Ms} ms** / p95 **${httpResult.p95Ms} ms** | Local loopback HTTP + SHA-256 auth + SQLite |`);
     console.log(`| Admin Missing-Reason Guard | **${httpResult.adminMissingReasonBlocked && httpResult.adminWithReasonAllowed ? 'PASS' : 'FAIL'}** | HTTP 400 without reason, HTTP 200 + audit with reason |`);
+    console.log(`| Actor Pseudonymization (HMAC-SHA256) | **${actorHmacVerified ? 'PASS' : 'FAIL'}** | Keyed HMAC-SHA256 (not plain SHA-256(email)) |`);
     console.log(`| Audit Log SHA-256 Hash Chain | **${auditChain.valid ? 'VERIFIED' : 'BROKEN'}** (${auditChain.checkedCount} events) | Tamper-evident prev_hash -> event_hash chain |`);
     console.log(`| Expired Bearer Token Rejected | **${expiredTokenRejected ? 'PASS' : 'FAIL'}** | Past expires_at returns null (HTTP 401) |`);
     console.log(`| Scoped Export Isolation | **${exportCrossUserLeaks === 0 ? 'PASS' : 'FAIL'}** (${exportCrossUserLeaks} leaks) | Alice snapshot excludes all Bob private nodes |`);
     console.log('');
 
     if (misses.length > 0) {
-      console.log(`Missed retrieval questions: ${misses.join(', ')}`);
+      console.log(`Missed in-domain retrieval questions: ${misses.join(', ')}`);
+    }
+    if (paraMisses.length > 0) {
+      console.log(`Missed held-out paraphrase questions (expected lexical limitation): ${paraMisses.join(', ')}`);
     }
 
     if (
@@ -934,6 +1066,7 @@ async function main() {
       httpResult.httpCrossUserLeaks > 0 ||
       !httpResult.adminMissingReasonBlocked ||
       !httpResult.adminWithReasonAllowed ||
+      !actorHmacVerified ||
       !auditChain.valid ||
       auditChain.checkedCount < 2 ||
       !expiredTokenRejected ||
