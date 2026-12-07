@@ -44,9 +44,11 @@ import {
 } from './server/db.ts';
 import {
   authenticateRequest,
+  buildAuthSessionState,
   claimInitialAdmin,
   createScopedApiToken,
   getAuthSessionState,
+  hasStoredAdmin,
   issueSessionToken,
   listApiTokens,
   revokeApiToken,
@@ -54,6 +56,7 @@ import {
   verifyApiToken,
   type VerifiedIdentity,
 } from './server/auth.ts';
+import { evaluateStartupSecurity } from './server/startupGuard.ts';
 import { listIndustryTemplateSummaries } from './server/industryTemplates.ts';
 import {
   answerFromAssembledContext,
@@ -380,14 +383,11 @@ app.post('/api/auth/setup', (req: Request, res: Response) => {
   const token = issueSessionToken(claimed.userId, 'admin');
   res.status(201).json({
     token,
-    session: {
-      authenticated: true,
-      setupRequired: false,
+    session: buildAuthSessionState({
       userId: claimed.userId,
       role: 'admin',
       authSource: 'session',
-      envPasswordConfigured: false,
-    },
+    }),
   });
 });
 
@@ -403,14 +403,7 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
     }
     res.json({
       token: apiToken,
-      session: {
-        authenticated: true,
-        setupRequired: false,
-        userId: verified.userId,
-        role: verified.role,
-        authSource: verified.authSource,
-        envPasswordConfigured: Boolean((process.env.ANCHORGRAPH_ADMIN_PASSWORD || '').trim()),
-      },
+      session: buildAuthSessionState(verified),
     });
     return;
   }
@@ -429,14 +422,11 @@ app.post('/api/auth/login', (req: Request, res: Response) => {
   const token = issueSessionToken(verified.userId, 'admin');
   res.json({
     token,
-    session: {
-      authenticated: true,
-      setupRequired: false,
+    session: buildAuthSessionState({
       userId: verified.userId,
       role: 'admin',
       authSource: 'session',
-      envPasswordConfigured: Boolean((process.env.ANCHORGRAPH_ADMIN_PASSWORD || '').trim()),
-    },
+    }),
   });
 });
 
@@ -2121,23 +2111,24 @@ app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
 });
 
 async function startServer() {
-  const port = Number(process.env.PORT || 3000);
+  const port =
+    process.env.PORT !== undefined && process.env.PORT.trim() !== ''
+      ? Number(process.env.PORT)
+      : 3000;
   const isProd = process.env.NODE_ENV === 'production';
 
-  if (isProd) {
-    const hasAuditOrSessionSecret = Boolean(
-      (process.env.ANCHORGRAPH_AUDIT_HMAC_SECRET || '').trim() ||
-        (process.env.ANCHORGRAPH_SESSION_SECRET || '').trim()
-    );
-    if (!hasAuditOrSessionSecret) {
-      const msg =
-        '[AnchorGraph] WARNING: Running in NODE_ENV=production without ANCHORGRAPH_AUDIT_HMAC_SECRET or ANCHORGRAPH_SESSION_SECRET. ' +
-        'Ephemeral in-memory HMAC keys will rotate on every restart and break cross-restart audit pseudonym linkage.';
-      console.error(msg);
-      if (process.env.ANCHORGRAPH_REQUIRE_ENV_SECRETS === 'true') {
-        process.exit(1);
-      }
+  const startupSecurity = evaluateStartupSecurity({
+    env: process.env,
+    hasStoredAdmin: hasStoredAdmin(),
+  });
+  for (const warning of startupSecurity.warnings) {
+    console.error(warning);
+  }
+  if (!startupSecurity.ok) {
+    for (const errMsg of startupSecurity.errors) {
+      console.error(errMsg);
     }
+    process.exit(1);
   }
 
   if (!isProd) {
@@ -2155,8 +2146,10 @@ async function startServer() {
     });
   }
 
-  app.listen(port, '0.0.0.0', () => {
-    console.log(`AnchorGraph server listening on http://0.0.0.0:${port}`);
+  const httpServer = app.listen(port, '0.0.0.0', () => {
+    const addr = httpServer.address();
+    const boundPort = typeof addr === 'object' && addr ? addr.port : port;
+    console.log(`AnchorGraph server listening on http://0.0.0.0:${boundPort}`);
   });
 }
 

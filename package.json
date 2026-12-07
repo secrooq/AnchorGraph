@@ -14,6 +14,7 @@
     "preview": "vite preview",
     "benchmark": "tsx scripts/benchmark.mjs",
     "eval": "tsx scripts/eval.mjs",
+    "test:startup": "tsx scripts/test-startup-guard.mjs",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"
   },

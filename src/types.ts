@@ -157,6 +157,8 @@ export interface AuthSessionState {
   role: UserRole | null;
   authSource: 'session' | 'api_token' | 'env_token' | 'none';
   envPasswordConfigured: boolean;
+  ephemeralHmacKey: boolean;
+  firstRunClaimAllowed: boolean;
 }
 
 export interface SavingsSummary {

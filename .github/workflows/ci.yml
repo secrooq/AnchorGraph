@@ -29,6 +29,9 @@ jobs:
       - name: Production Vite build
         run: npm run build
 
+      - name: Run fail-closed startup guard tests
+        run: npm run test:startup
+
       - name: Run fixed-seed + paraphrase eval & security suite
         run: npm run eval
 

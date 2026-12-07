@@ -96,6 +96,8 @@ export default function App() {
           role: null,
           authSource: 'none',
           envPasswordConfigured: false,
+          ephemeralHmacKey: false,
+          firstRunClaimAllowed: false,
         });
       })
       .finally(() => setAuthChecking(false));
@@ -185,6 +187,8 @@ export default function App() {
       role: null,
       authSource: 'none' as const,
       envPasswordConfigured: false,
+      ephemeralHmacKey: false,
+      firstRunClaimAllowed: false,
     }));
     setAuthSession(status);
   };
@@ -447,6 +451,7 @@ export default function App() {
     return (
       <AuthGate
         setupRequired={Boolean(authSession?.setupRequired)}
+        firstRunClaimAllowed={authSession?.firstRunClaimAllowed ?? true}
         envPasswordConfigured={Boolean(authSession?.envPasswordConfigured)}
         isDark={isDark}
         onToggleTheme={() => setIsDark((d) => !d)}
@@ -790,6 +795,23 @@ export default function App() {
             </button>
           </div>
         </header>
+
+        {isAdmin && authSession?.ephemeralHmacKey && (
+          <div
+            role="alert"
+            className="px-5 py-2.5 bg-red-600 text-white text-xs flex flex-wrap items-center justify-between gap-2 shrink-0 border-b border-red-700"
+          >
+            <div className="flex items-center gap-2 font-medium">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>Ephemeral HMAC key</strong> — audit pseudonyms will not survive restart.
+              </span>
+            </div>
+            <span className="font-mono text-[11px] text-red-100">
+              Set a 32+ char ANCHORGRAPH_AUDIT_HMAC_SECRET or ANCHORGRAPH_SESSION_SECRET in server env
+            </span>
+          </div>
+        )}
 
         <main className="flex-1 min-h-0 overflow-hidden">
           {error ? (

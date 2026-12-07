@@ -21,6 +21,7 @@ import type {
   SavingsSummary,
 } from '../src/types.ts';
 import { getIndustryTemplate } from './industryTemplates.ts';
+import { evaluateAuditHmacConfig } from './startupGuard.ts';
 
 export const TOKENIZER_NAME = 'chars-div-4-heuristic (Math.ceil(chars / 4))';
 export const RETRIEVAL_ENGINE_NAME =
@@ -103,11 +104,14 @@ function makeId(prefix: string): string {
   return `${prefix}_${crypto.randomBytes(5).toString('hex')}`;
 }
 
-const dataDir = path.resolve(process.cwd(), 'data');
+const customDbPath = (process.env.ANCHORGRAPH_DB_PATH || '').trim();
+const dbPath = customDbPath
+  ? path.resolve(customDbPath)
+  : path.resolve(process.cwd(), 'data', 'anchorgraph.db');
+const dataDir = path.dirname(dbPath);
 if (!fs.existsSync(dataDir)) {
   fs.mkdirSync(dataDir, { recursive: true });
 }
-const dbPath = path.resolve(dataDir, 'anchorgraph.db');
 
 export const db = new Database(dbPath);
 db.pragma('journal_mode = WAL');
@@ -624,20 +628,20 @@ function mapInteraction(row: InteractionRow): InteractionRecord {
   };
 }
 
-// Ephemeral in-memory fallback when no env secret is set.
+// Ephemeral in-memory fallback when no valid 32+ char env secret is set.
 // Never stored inside data/anchorgraph.db or any export so DB backups cannot leak the HMAC key.
 const EPHEMERAL_AUDIT_HMAC_KEY = crypto.randomBytes(32);
 
+export function isEphemeralHmacKeyActive(): boolean {
+  return !evaluateAuditHmacConfig(process.env).valid;
+}
+
 function getAuditHmacKey(): Buffer {
-  const envSecret = (
-    process.env.ANCHORGRAPH_AUDIT_HMAC_SECRET ||
-    process.env.ANCHORGRAPH_SESSION_SECRET ||
-    ''
-  ).trim();
-  if (envSecret && !/^MY_[A-Z0-9_]+$/.test(envSecret)) {
+  const cfg = evaluateAuditHmacConfig(process.env);
+  if (cfg.valid && cfg.secretValue) {
     return crypto
       .createHash('sha256')
-      .update(`anchorgraph:audit-actor-hmac-v1:${envSecret}`, 'utf8')
+      .update(`anchorgraph:audit-actor-hmac-v1:${cfg.secretValue}`, 'utf8')
       .digest();
   }
   return EPHEMERAL_AUDIT_HMAC_KEY;

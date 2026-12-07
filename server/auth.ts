@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import type { Request } from 'express';
-import { db } from './db.ts';
+import { db, isEphemeralHmacKeyActive } from './db.ts';
+import { validateAdminPasswordSecret, validateStrongSecret } from './startupGuard.ts';
 import type { ApiTokenSummary, AuthSessionState, UserRole } from '../src/types.ts';
 
-const SESSION_SECRET =
-  (process.env.ANCHORGRAPH_SESSION_SECRET || '').trim() || crypto.randomBytes(32).toString('hex');
+const rawSessionSecret = (process.env.ANCHORGRAPH_SESSION_SECRET || '').trim();
+const SESSION_SECRET = validateStrongSecret(rawSessionSecret, 'ANCHORGRAPH_SESSION_SECRET').valid
+  ? rawSessionSecret
+  : crypto.randomBytes(32).toString('hex');
 
 const SESSION_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 
@@ -54,7 +57,7 @@ function hashPassword(password: string, salt: string): string {
 
 export function getEnvAdminPassword(): string {
   const val = (process.env.ANCHORGRAPH_ADMIN_PASSWORD || '').trim();
-  if (!val || /^MY_[A-Z0-9_]+$/.test(val)) return '';
+  if (!validateAdminPasswordSecret(val).valid) return '';
   return val;
 }
 
@@ -66,6 +69,15 @@ function getStoredAdmin(): AdminRow | undefined {
   return db.prepare('SELECT * FROM admin_credentials WHERE id = ?').get('primary_admin') as
     | AdminRow
     | undefined;
+}
+
+export function hasStoredAdmin(): boolean {
+  return Boolean(getStoredAdmin());
+}
+
+export function isFirstRunClaimAllowed(): boolean {
+  if (process.env.NODE_ENV !== 'production') return true;
+  return process.env.ALLOW_FIRST_RUN_CLAIM === 'true';
 }
 
 export function isSetupRequired(): boolean {
@@ -82,6 +94,14 @@ export function claimInitialAdmin(input: {
       ok: false,
       status: 409,
       error: 'Admin password is already configured via ANCHORGRAPH_ADMIN_PASSWORD in server environment.',
+    };
+  }
+  if (!isFirstRunClaimAllowed()) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'First-run admin claim is disabled in production. Set ANCHORGRAPH_ADMIN_PASSWORD or explicitly set ALLOW_FIRST_RUN_CLAIM=true for initial setup.',
     };
   }
   const cleanUser = input.userId.trim().slice(0, 80);
@@ -308,8 +328,7 @@ export function authenticateRequest(req: Request): VerifiedIdentity | null {
   return verifyApiToken(token);
 }
 
-export function getAuthSessionState(req: Request): AuthSessionState {
-  const identity = authenticateRequest(req);
+export function buildAuthSessionState(identity: VerifiedIdentity | null): AuthSessionState {
   return {
     authenticated: Boolean(identity),
     setupRequired: isSetupRequired(),
@@ -317,5 +336,11 @@ export function getAuthSessionState(req: Request): AuthSessionState {
     role: identity?.role ?? null,
     authSource: identity?.authSource ?? 'none',
     envPasswordConfigured: Boolean(getEnvAdminPassword()),
+    ephemeralHmacKey: isEphemeralHmacKeyActive(),
+    firstRunClaimAllowed: isFirstRunClaimAllowed(),
   };
+}
+
+export function getAuthSessionState(req: Request): AuthSessionState {
+  return buildAuthSessionState(authenticateRequest(req));
 }

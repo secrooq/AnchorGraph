@@ -5,6 +5,7 @@ import type { AuthSessionState } from '../types';
 
 interface AuthGateProps {
   setupRequired: boolean;
+  firstRunClaimAllowed: boolean;
   envPasswordConfigured: boolean;
   isDark: boolean;
   onToggleTheme: () => void;
@@ -13,6 +14,7 @@ interface AuthGateProps {
 
 export const AuthGate: React.FC<AuthGateProps> = ({
   setupRequired,
+  firstRunClaimAllowed,
   envPasswordConfigured,
   isDark,
   onToggleTheme,
@@ -86,7 +88,22 @@ export const AuthGate: React.FC<AuthGateProps> = ({
 
       <main className="flex-1 flex items-center justify-center p-6">
         <div className="w-full max-w-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-7">
-          {setupRequired ? (
+          {setupRequired && !firstRunClaimAllowed ? (
+            <>
+              <div className="flex items-center gap-2 text-red-600 dark:text-red-400 mb-2">
+                <Lock className="w-4 h-4" />
+                <span className="text-xs font-mono font-semibold uppercase tracking-wider">
+                  Production Admin Setup Locked
+                </span>
+              </div>
+              <h1 className="font-display text-xl font-bold text-slate-900 dark:text-slate-100">
+                Server Environment Configuration Required
+              </h1>
+              <p className="mt-2 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Unauthenticated first-run admin claim is disabled when <code className="font-mono">NODE_ENV=production</code>. Set <code className="font-mono">ANCHORGRAPH_ADMIN_PASSWORD</code> in your server environment, or explicitly opt in for initial setup with <code className="font-mono">ALLOW_FIRST_RUN_CLAIM=true</code> and remove it once claimed.
+              </p>
+            </>
+          ) : setupRequired ? (
             <>
               <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 mb-2">
                 <ShieldCheck className="w-4 h-4" />
