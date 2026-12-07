@@ -1,27 +1,21 @@
 /**
  * AnchorGraph Cloudflare Worker Edge Gateway
  *
- * Exposes your self-hosted AnchorGraph server (Docker VPS, Cloudflare Tunnel,
- * Fly.io, Railway, or Cloudflare Containers) over Cloudflare's global HTTPS
- * edge with zero-latency CORS and optional edge Bearer token enforcement.
+ * Exposes a self-hosted AnchorGraph server (Docker VPS, Cloudflare Tunnel,
+ * Fly.io, Railway, or Cloudflare Containers) over Cloudflare's global HTTPS edge.
+ *
+ * Security model:
+ *   - Always strips client-spoofable identity headers (X-AnchorGraph-User).
+ *   - Requires `Authorization: Bearer <token>` on `/mcp` at the edge and delegates
+ *     per-user SHA-256 token verification (`ag_tok_*`, session tokens, or `MCP_API_TOKEN`)
+ *     to the AnchorGraph origin server so scoped user tokens work without sharing one static key.
+ *   - Optionally enforces `EDGE_PROXY_SECRET` if configured in Cloudflare Worker secrets.
  */
 
 interface Env {
   ANCHORGRAPH_ORIGIN?: string;
-  MCP_API_TOKEN?: string;
   ALLOWED_ORIGINS?: string;
-}
-
-function timingSafeEqual(a: string, b: string): boolean {
-  const enc = new TextEncoder();
-  const aBytes = enc.encode(a);
-  const bBytes = enc.encode(b);
-  if (aBytes.length !== bBytes.length) return false;
-  let diff = 0;
-  for (let i = 0; i < aBytes.length; i += 1) {
-    diff |= aBytes[i] ^ bBytes[i];
-  }
-  return diff === 0;
+  EDGE_PROXY_SECRET?: string;
 }
 
 function buildCorsHeaders(env: Env, requestOrigin: string | null): Headers {
@@ -29,14 +23,20 @@ function buildCorsHeaders(env: Env, requestOrigin: string | null): Headers {
   const allowed = (env.ALLOWED_ORIGINS || '*').trim();
   if (allowed === '*') {
     headers.set('Access-Control-Allow-Origin', '*');
-  } else if (requestOrigin && allowed.split(',').map((s) => s.trim()).includes(requestOrigin)) {
+  } else if (
+    requestOrigin &&
+    allowed
+      .split(',')
+      .map((s) => s.trim())
+      .includes(requestOrigin)
+  ) {
     headers.set('Access-Control-Allow-Origin', requestOrigin);
     headers.set('Vary', 'Origin');
   }
   headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
   headers.set(
     'Access-Control-Allow-Headers',
-    'Content-Type, Authorization, X-MCP-Client, X-AnchorGraph-User, X-AnchorGraph-Session'
+    'Content-Type, Authorization, X-MCP-Client, X-Audit-Reason'
   );
   return headers;
 }
@@ -75,16 +75,18 @@ export default {
 
     const reqUrl = new URL(request.url);
 
-    // Enforce edge Bearer token on /mcp when MCP_API_TOKEN is configured
-    const configuredToken = (env.MCP_API_TOKEN || '').trim();
-    if (configuredToken && reqUrl.pathname.startsWith('/mcp')) {
-      const auth = request.headers.get('Authorization') || '';
-      if (!timingSafeEqual(auth, `Bearer ${configuredToken}`)) {
+    // Require Bearer token presence at the edge for /mcp before forwarding to origin SHA-256 auth
+    if (reqUrl.pathname.startsWith('/mcp')) {
+      const auth = (request.headers.get('Authorization') || '').trim();
+      if (!auth.startsWith('Bearer ') || auth.length < 16) {
         return new Response(
           JSON.stringify({
             jsonrpc: '2.0',
             id: null,
-            error: { code: -32001, message: 'Unauthorized: Missing or invalid Bearer token.' },
+            error: {
+              code: -32001,
+              message: 'Unauthorized: Missing Authorization: Bearer token.',
+            },
           }),
           { status: 401, headers: { 'Content-Type': 'application/json', ...Object.fromEntries(cors) } }
         );
@@ -93,8 +95,14 @@ export default {
 
     const targetUrl = new URL(`${reqUrl.pathname}${reqUrl.search}`, originUrl);
     const forwardedHeaders = new Headers(request.headers);
+    // Strip spoofable client identity headers at the edge (defense in depth)
+    forwardedHeaders.delete('X-AnchorGraph-User');
+    forwardedHeaders.delete('X-AnchorGraph-Session');
     forwardedHeaders.set('X-Forwarded-Host', reqUrl.host);
     forwardedHeaders.set('X-Forwarded-Proto', reqUrl.protocol.replace(':', ''));
+    if (env.EDGE_PROXY_SECRET && env.EDGE_PROXY_SECRET.trim()) {
+      forwardedHeaders.set('X-AnchorGraph-Edge-Proxy', env.EDGE_PROXY_SECRET.trim());
+    }
 
     const upstream = await fetch(targetUrl.toString(), {
       method: request.method,

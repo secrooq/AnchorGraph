@@ -25,6 +25,7 @@ interface ApiTokenRow {
   token_hash: string;
   created_by: string;
   created_at: string;
+  expires_at: string | null;
   last_used_at: string | null;
   revoked_at: string | null;
 }
@@ -173,20 +174,37 @@ export function createScopedApiToken(input: {
   userId: string;
   role: UserRole;
   createdBy: string;
+  expiresInDays?: number;
 }): { token: string; summary: ApiTokenSummary } {
   const id = `tok_${crypto.randomBytes(5).toString('hex')}`;
   const rawToken = `ag_tok_${crypto.randomBytes(24).toString('hex')}`;
   const tokenPrefix = rawToken.slice(0, 14);
   const tokenHash = sha256Hex(rawToken);
-  const now = new Date().toISOString();
+  const nowMs = Date.now();
+  const now = new Date(nowMs).toISOString();
+  const ttlDays =
+    typeof input.expiresInDays === 'number' && Number.isFinite(input.expiresInDays)
+      ? Math.max(1, Math.min(365, Math.round(input.expiresInDays)))
+      : 90;
+  const expiresAt = new Date(nowMs + ttlDays * 86_400_000).toISOString();
   const cleanRole: UserRole = input.role === 'admin' ? 'admin' : 'user';
   const cleanUser = input.userId.trim().slice(0, 80);
   const cleanLabel = input.label.trim().slice(0, 80) || `${cleanUser} token`;
 
   db.prepare(
-    `INSERT INTO api_tokens (id, label, user_id, role, token_prefix, token_hash, created_by, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(id, cleanLabel, cleanUser, cleanRole, tokenPrefix, tokenHash, input.createdBy.slice(0, 80), now);
+    `INSERT INTO api_tokens (id, label, user_id, role, token_prefix, token_hash, created_by, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(
+    id,
+    cleanLabel,
+    cleanUser,
+    cleanRole,
+    tokenPrefix,
+    tokenHash,
+    input.createdBy.slice(0, 80),
+    now,
+    expiresAt
+  );
 
   return {
     token: rawToken,
@@ -198,6 +216,7 @@ export function createScopedApiToken(input: {
       tokenPrefix,
       createdBy: input.createdBy,
       createdAt: now,
+      expiresAt,
       lastUsedAt: null,
       revokedAt: null,
     },
@@ -216,6 +235,7 @@ export function listApiTokens(): ApiTokenSummary[] {
     tokenPrefix: r.token_prefix,
     createdBy: r.created_by,
     createdAt: r.created_at,
+    expiresAt: r.expires_at ?? null,
     lastUsedAt: r.last_used_at,
     revokedAt: r.revoked_at,
   }));
@@ -236,6 +256,7 @@ export function revokeApiToken(tokenId: string): ApiTokenSummary | null {
     tokenPrefix: existing.token_prefix,
     createdBy: existing.created_by,
     createdAt: existing.created_at,
+    expiresAt: existing.expires_at ?? null,
     lastUsedAt: existing.last_used_at,
     revokedAt: now,
   };
@@ -258,6 +279,9 @@ export function verifyApiToken(rawToken: string): VerifiedIdentity | null {
     .get(hash) as ApiTokenRow | undefined;
   if (!row) return null;
   if (!timingSafeStringEqual(hash, row.token_hash)) return null;
+  if (row.expires_at && Date.parse(row.expires_at) <= Date.now()) {
+    return null;
+  }
 
   db.prepare('UPDATE api_tokens SET last_used_at = ? WHERE id = ?').run(
     new Date().toISOString(),

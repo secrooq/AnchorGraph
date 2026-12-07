@@ -114,6 +114,7 @@ export type AuditAction =
   | 'SUPERSEDE'
   | 'RESTORE'
   | 'CROSS_SCOPE_READ'
+  | 'CROSS_SCOPE_EXPORT'
   | 'HARD_DELETE_IDENTITY'
   | 'RETENTION_PURGE'
   | 'TOKEN_CREATED'
@@ -123,12 +124,16 @@ export interface AuditEvent {
   id: string;
   projectId: string;
   actorUserId: string;
+  actorHash: string;
   action: AuditAction;
   targetNodeId: string | null;
   targetUserId: string | null;
+  targetUserHash: string | null;
   oldValue: string;
   newValue: string;
   reason: string;
+  prevHash: string;
+  eventHash: string;
   createdAt: string;
 }
 
@@ -140,6 +145,7 @@ export interface ApiTokenSummary {
   tokenPrefix: string;
   createdBy: string;
   createdAt: string;
+  expiresAt: string | null;
   lastUsedAt: string | null;
   revokedAt: string | null;
 }
@@ -185,6 +191,7 @@ export interface ProjectGraphPayload {
   interactions: InteractionRecord[];
   mcpLogs: McpAuditLog[];
   auditEvents: AuditEvent[];
+  auditChainValid?: boolean;
   identities: {
     users: string[];
     agents: string[];

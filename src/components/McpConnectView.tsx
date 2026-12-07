@@ -298,6 +298,7 @@ export const McpConnectView: React.FC<McpConnectViewProps> = ({
   const [newTokenUser, setNewTokenUser] = useState('');
   const [newTokenLabel, setNewTokenLabel] = useState('');
   const [newTokenRole, setNewTokenRole] = useState<UserRole>('user');
+  const [newTokenTtlDays, setNewTokenTtlDays] = useState<number>(90);
   const [creatingToken, setCreatingToken] = useState(false);
   const [freshPlaintextToken, setFreshPlaintextToken] = useState<string | null>(null);
   const [copiedToken, setCopiedToken] = useState(false);
@@ -392,6 +393,7 @@ npm run benchmark`;
         label: newTokenLabel.trim() || `${newTokenUser.trim()} (${newTokenRole})`,
         role: newTokenRole,
         projectId: project.id,
+        expiresInDays: newTokenTtlDays,
       });
       setFreshPlaintextToken(res.token);
       setTokens((prev) => [res.summary, ...prev]);
@@ -483,7 +485,7 @@ npm run benchmark`;
               )}
 
               <form onSubmit={handleCreateToken} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 items-end">
-                <div className="md:col-span-4">
+                <div className="md:col-span-3">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Bound User Identity
                   </label>
@@ -496,7 +498,7 @@ npm run benchmark`;
                     className="w-full px-3 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
                   />
                 </div>
-                <div className="md:col-span-4">
+                <div className="md:col-span-3">
                   <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                     Token Label
                   </label>
@@ -522,6 +524,21 @@ npm run benchmark`;
                   </select>
                 </div>
                 <div className="md:col-span-2">
+                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                    Expiry TTL
+                  </label>
+                  <select
+                    value={newTokenTtlDays}
+                    onChange={(e) => setNewTokenTtlDays(Number(e.target.value))}
+                    className="w-full px-2.5 py-1.5 text-xs font-mono bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100"
+                  >
+                    <option value={7}>7 days</option>
+                    <option value={30}>30 days</option>
+                    <option value={90}>90 days</option>
+                    <option value={365}>365 days</option>
+                  </select>
+                </div>
+                <div className="md:col-span-2">
                   <button
                     type="submit"
                     disabled={creatingToken || !newTokenUser.trim()}
@@ -532,6 +549,9 @@ npm run benchmark`;
                   </button>
                 </div>
               </form>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Every token is shown once, stored only as a SHA-256 hash with an enforced expiry timestamp, and logged as <code className="font-mono">TOKEN_CREATED</code> / <code className="font-mono">TOKEN_REVOKED</code> in the hash-chained Audit Log.
+              </p>
 
               {freshPlaintextToken && (
                 <div className="p-3.5 rounded-md bg-emerald-50/80 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 space-y-2">
@@ -573,44 +593,55 @@ npm run benchmark`;
                         <th className="py-2 px-3">Bound Identity</th>
                         <th className="py-2 px-3">Role</th>
                         <th className="py-2 px-3">Label</th>
+                        <th className="py-2 px-3">Expires</th>
                         <th className="py-2 px-3">Status</th>
                         <th className="py-2 px-3 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                      {tokens.map((tok) => (
-                        <tr key={tok.id}>
-                          <td className="py-2 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
-                            {tok.tokenPrefix}…
-                          </td>
-                          <td className="py-2 px-3 font-mono text-[11px] text-slate-900 dark:text-slate-100">
-                            {tok.userId}
-                          </td>
-                          <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400">
-                            {tok.role}
-                          </td>
-                          <td className="py-2 px-3 text-slate-600 dark:text-slate-400">{tok.label}</td>
-                          <td className="py-2 px-3 font-mono text-[11px]">
-                            {tok.revokedAt ? (
-                              <span className="text-red-600 dark:text-red-400">Revoked</span>
-                            ) : (
-                              <span className="text-emerald-700 dark:text-emerald-400">Active</span>
-                            )}
-                          </td>
-                          <td className="py-2 px-3 text-right">
-                            {!tok.revokedAt && (
-                              <button
-                                type="button"
-                                onClick={() => handleRevokeToken(tok.id)}
-                                className="inline-flex items-center gap-1 text-[11px] text-red-600 dark:text-red-400 hover:underline"
-                              >
-                                <Trash2 className="w-3 h-3" />
-                                Revoke
-                              </button>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
+                      {tokens.map((tok) => {
+                        const isExpired = Boolean(
+                          tok.expiresAt && Date.parse(tok.expiresAt) <= Date.now()
+                        );
+                        return (
+                          <tr key={tok.id}>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-700 dark:text-slate-300">
+                              {tok.tokenPrefix}…
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-900 dark:text-slate-100">
+                              {tok.userId}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400">
+                              {tok.role}
+                            </td>
+                            <td className="py-2 px-3 text-slate-600 dark:text-slate-400">{tok.label}</td>
+                            <td className="py-2 px-3 font-mono text-[11px] text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              {tok.expiresAt ? tok.expiresAt.slice(0, 10) : '—'}
+                            </td>
+                            <td className="py-2 px-3 font-mono text-[11px]">
+                              {tok.revokedAt ? (
+                                <span className="text-red-600 dark:text-red-400">Revoked</span>
+                              ) : isExpired ? (
+                                <span className="text-amber-700 dark:text-amber-400">Expired</span>
+                              ) : (
+                                <span className="text-emerald-700 dark:text-emerald-400">Active</span>
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-right">
+                              {!tok.revokedAt && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRevokeToken(tok.id)}
+                                  className="inline-flex items-center gap-1 text-[11px] text-red-600 dark:text-red-400 hover:underline"
+                                >
+                                  <Trash2 className="w-3 h-3" />
+                                  Revoke
+                                </button>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

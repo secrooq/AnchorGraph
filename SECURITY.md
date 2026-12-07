@@ -18,7 +18,9 @@ We aim to acknowledge reports within 48 hours and publish coordinated fixes prom
 
 ## Self-Hosting Security Checklist
 
-1. **Always set `MCP_API_TOKEN` before exposing `/mcp` publicly.** AnchorGraph verifies `Authorization: Bearer <token>` using constant-time comparison (`crypto.timingSafeEqual`).
-2. **Keep all LLM provider keys server-side.** Configure `GEMINI_API_KEY`, `OPENAI_API_KEY`, `BEDROCK_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `GOOGLE_VERTEX_API_KEY` exclusively in server-side `.env` or secret managers—never in client-side `VITE_*` variables.
-3. **Terminate TLS at the edge.** Use Cloudflare Workers/Tunnel, Caddy, or Nginx with HTTPS whenever accessing AnchorGraph across networks.
-4. **Enforce identity scoping in enterprise deployments.** Pass verified user identifiers via `X-AnchorGraph-User` or explicit `userId` arguments to guarantee zero cross-user context leakage.
+1. **Set `ANCHORGRAPH_ADMIN_PASSWORD` and `ANCHORGRAPH_SESSION_SECRET` in production.** On first boot without `ANCHORGRAPH_ADMIN_PASSWORD`, AnchorGraph opens a one-time Admin Claim screen (`crypto.scrypt` hashed in SQLite and locked once claimed).
+2. **Use per-user scoped Bearer tokens (`ag_tok_...`) for all agents and SDKs.** AnchorGraph derives `userId` and `role` strictly on the server from the SHA-256 hashed Bearer token (or `MCP_API_TOKEN` via `crypto.timingSafeEqual`). Client headers such as `X-AnchorGraph-User` are **ignored**.
+3. **Audit admin cross-scope access.** Non-admin callers cannot read other users' memories. Admin cross-scope reads (`userId: "all"`) require an explicit written `auditReason` persisted in the immutable `audit_events` table.
+4. **Keep all LLM provider keys server-side.** Configure `GEMINI_API_KEY`, `OPENAI_API_KEY`, `BEDROCK_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`, `DEEPSEEK_API_KEY`, `CLOUDFLARE_API_TOKEN`, or `VERTEX_ACCESS_TOKEN` exclusively in server-side `.env` or secret managers—never in client-side `VITE_*` variables.
+5. **Terminate TLS at the edge.** Use Cloudflare Workers/Tunnel, Caddy, or Nginx with HTTPS whenever accessing AnchorGraph across networks.
+6. **Regulated Workloads Notice.** AnchorGraph is not certified for HIPAA/PHI or FedRAMP/CMMC/ITAR deployments out of the box; regulated deployments require additional external controls (FIPS encryption at rest, KMS, enterprise OIDC/SSO, SIEM forwarding, and compliance certification).

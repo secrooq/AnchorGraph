@@ -40,6 +40,7 @@ import {
   supersedeNode,
   TOKENIZER_NAME,
   updateNode,
+  verifyAuditHashChain,
 } from './server/db.ts';
 import {
   authenticateRequest,
@@ -465,11 +466,17 @@ app.post('/api/tokens', requireAuth, requireAdmin, (req: AuthedRequest, res: Res
     return;
   }
 
+  const expiresInDays =
+    typeof req.body?.expiresInDays === 'number' && Number.isFinite(req.body.expiresInDays)
+      ? Math.max(1, Math.min(365, Math.round(req.body.expiresInDays)))
+      : 90;
+
   const created = createScopedApiToken({
     label: label || `${userId} (${role})`,
     userId,
     role,
     createdBy: req.auth!.userId,
+    expiresInDays,
   });
 
   recordAuditEvent({
@@ -477,8 +484,8 @@ app.post('/api/tokens', requireAuth, requireAdmin, (req: AuthedRequest, res: Res
     actorUserId: req.auth!.userId,
     action: 'TOKEN_CREATED',
     targetUserId: userId,
-    newValue: `${created.summary.tokenPrefix}... (role=${role}, label=${created.summary.label})`,
-    reason: 'Issued scoped Bearer API token',
+    newValue: `${created.summary.tokenPrefix}... (role=${role}, ttl=${expiresInDays}d, expires=${created.summary.expiresAt?.slice(0, 10) ?? 'none'})`,
+    reason: 'Issued scoped Bearer API token (show-once, SHA-256 hashed)',
   });
 
   res.status(201).json(created);
@@ -633,6 +640,8 @@ app.get('/api/projects/:projectId/graph', requireAuth, (req: AuthedRequest, res:
           (e) => e.actorUserId === auth.userId || e.targetUserId === auth.userId
         );
 
+  const chainCheck = verifyAuditHashChain(projectId);
+
   res.json({
     project,
     activeScope: effectiveScope,
@@ -643,6 +652,7 @@ app.get('/api/projects/:projectId/graph', requireAuth, (req: AuthedRequest, res:
     identities,
     savingsSummary: getProjectSavingsSummary(projectId),
     auditEvents,
+    auditChainValid: chainCheck.valid,
   });
 });
 
@@ -655,24 +665,66 @@ app.get('/api/projects/:projectId/export', requireAuth, (req: AuthedRequest, res
   }
 
   const auth = req.auth!;
-  if (auth.role !== 'admin') {
-    const allowedNodes = snapshot.nodes.filter(
-      (n) => n.userId === auth.userId || n.userId === SHARED_USER_SCOPE
-    );
-    const allowedIds = new Set(allowedNodes.map((n) => n.id));
-    res.json({
-      ...snapshot,
-      scopedTo: auth.userId,
-      nodes: allowedNodes,
-      edges: snapshot.edges.filter((e) => allowedIds.has(e.sourceId) && allowedIds.has(e.targetId)),
-      interactions: snapshot.interactions.filter(
-        (i) => i.userId === auth.userId || i.userId === SHARED_USER_SCOPE
-      ),
-    });
-    return;
+  const requestedScope =
+    typeof req.query.scopeUser === 'string' ? req.query.scopeUser.trim().slice(0, 80) : '';
+  const includeShared = req.query.includeShared !== 'false';
+  const auditReason = getAuditReason(req);
+
+  let effectiveUser = auth.userId;
+
+  if (requestedScope && requestedScope !== auth.userId && requestedScope !== SHARED_USER_SCOPE) {
+    if (auth.role !== 'admin') {
+      res.status(403).json({
+        error: `Forbidden: Token is bound to "${auth.userId}" and cannot export scope "${requestedScope}".`,
+      });
+      return;
+    }
+    if (auditReason.length < 5) {
+      res.status(400).json({
+        error:
+          'Admin cross-scope export requires an explicit auditReason (minimum 5 characters) logged in audit_events.',
+      });
+      return;
+    }
+    effectiveUser = requestedScope;
   }
 
-  res.json(snapshot);
+  const allowedNodes =
+    effectiveUser === 'all'
+      ? snapshot.nodes
+      : snapshot.nodes.filter(
+          (n) => n.userId === effectiveUser || (includeShared && n.userId === SHARED_USER_SCOPE)
+        );
+  const allowedIds = new Set(allowedNodes.map((n) => n.id));
+  const allowedEdges = snapshot.edges.filter(
+    (e) => allowedIds.has(e.sourceId) && allowedIds.has(e.targetId)
+  );
+  const allowedInteractions =
+    effectiveUser === 'all'
+      ? snapshot.interactions
+      : snapshot.interactions.filter(
+          (i) => i.userId === effectiveUser || (includeShared && i.userId === SHARED_USER_SCOPE)
+        );
+
+  if (effectiveUser !== auth.userId) {
+    recordAuditEvent({
+      projectId,
+      actorUserId: auth.userId,
+      action: 'CROSS_SCOPE_EXPORT',
+      targetUserId: effectiveUser,
+      newValue: `Exported ${allowedNodes.length} nodes, ${allowedInteractions.length} interactions (scope=${effectiveUser})`,
+      reason: auditReason,
+    });
+  }
+
+  res.json({
+    ...snapshot,
+    scopedTo: effectiveUser,
+    includeShared,
+    nodes: allowedNodes,
+    edges: allowedEdges,
+    interactions: allowedInteractions,
+  });
 });
 
 app.post('/api/projects/:projectId/nodes', requireAuth, (req: AuthedRequest, res: Response) => {

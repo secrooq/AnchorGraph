@@ -80,7 +80,13 @@ export const api = {
   // Scoped API Tokens (Admin only)
   listTokens: () => requestJson<{ tokens: ApiTokenSummary[] }>('/api/tokens'),
 
-  createToken: (body: { label: string; userId: string; role: UserRole; projectId?: string }) =>
+  createToken: (body: {
+    label: string;
+    userId: string;
+    role: UserRole;
+    projectId?: string;
+    expiresInDays?: number;
+  }) =>
     requestJson<{ token: string; summary: ApiTokenSummary }>('/api/tokens', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -135,8 +141,19 @@ export const api = {
     );
   },
 
-  exportSnapshot: (projectId: string) =>
-    requestJson<Record<string, unknown>>(`/api/projects/${encodeURIComponent(projectId)}/export`),
+  exportSnapshot: (
+    projectId: string,
+    opts?: { scopeUser?: string; includeShared?: boolean; auditReason?: string }
+  ) => {
+    const qs = new URLSearchParams();
+    if (opts?.scopeUser) qs.set('scopeUser', opts.scopeUser);
+    if (opts?.includeShared === false) qs.set('includeShared', 'false');
+    const queryStr = qs.toString() ? `?${qs.toString()}` : '';
+    return requestJson<Record<string, unknown>>(
+      `/api/projects/${encodeURIComponent(projectId)}/export${queryStr}`,
+      { auditReason: opts?.auditReason }
+    );
+  },
 
   // Nodes & Edges
   createNode: (

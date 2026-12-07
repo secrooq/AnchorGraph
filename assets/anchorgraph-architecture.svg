@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 540" width="1200" height="540" role="img" aria-label="AnchorGraph System Architecture Diagram">
+  <defs>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#cbd5e1" opacity="0.65"/>
+    </pattern>
+    <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#2563eb"/>
+    </marker>
+    <marker id="arrowEmerald" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#059669"/>
+    </marker>
+    <filter id="cardShadow" x="-4%" y="-4%" width="108%" height="114%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="540" rx="16" fill="#f8fafc"/>
+  <rect width="1200" height="540" rx="16" fill="url(#dotGrid)"/>
+  <rect x="0.5" y="0.5" width="1199" height="539" rx="16" fill="none" stroke="#e2e8f0"/>
+
+  <!-- Header -->
+  <text x="40" y="44" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="18" font-weight="700" fill="#0f172a">AnchorGraph Architecture</text>
+  <text x="40" y="66" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="13" fill="#475569">Server-side Bearer authentication · Hybrid lexical+graph retrieval · Local SQLite WAL persistence</text>
+
+  <!-- Column 1: Verified Connectors -->
+  <text x="40" y="106" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="11" font-weight="600" fill="#64748b" letter-spacing="0.06em">5 VERIFIED CONNECTORS</text>
+
+  <!-- Connector cards -->
+  <g filter="url(#cardShadow)">
+    <rect x="40" y="120" width="215" height="60" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="40" y="120" width="5" height="60" rx="2.5" fill="#2563eb"/>
+    <text x="60" y="147" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#0f172a">Claude Code</text>
+    <text x="60" y="166" font-family="ui-monospace, monospace" font-size="11" fill="#64748b">Streamable HTTP MCP + Hook</text>
+
+    <rect x="40" y="194" width="215" height="60" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="40" y="194" width="5" height="60" rx="2.5" fill="#2563eb"/>
+    <text x="60" y="221" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#0f172a">Cursor</text>
+    <text x="60" y="240" font-family="ui-monospace, monospace" font-size="11" fill="#64748b">.cursor/mcp.json + Hook</text>
+
+    <rect x="40" y="268" width="215" height="60" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="40" y="268" width="5" height="60" rx="2.5" fill="#2563eb"/>
+    <text x="60" y="295" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#0f172a">Windsurf</text>
+    <text x="60" y="314" font-family="ui-monospace, monospace" font-size="11" fill="#64748b">mcp_config.json (HTTP)</text>
+
+    <rect x="40" y="342" width="215" height="60" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="40" y="342" width="5" height="60" rx="2.5" fill="#2563eb"/>
+    <text x="60" y="369" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#0f172a">Cline</text>
+    <text x="60" y="388" font-family="ui-monospace, monospace" font-size="11" fill="#64748b">streamableHttp MCP</text>
+
+    <rect x="40" y="416" width="215" height="60" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="40" y="416" width="5" height="60" rx="2.5" fill="#059669"/>
+    <text x="60" y="443" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="600" fill="#0f172a">Custom Agent &amp; SDKs</text>
+    <text x="60" y="462" font-family="ui-monospace, monospace" font-size="11" fill="#059669">MIT TS / Python SDK + REST</text>
+  </g>
+
+  <!-- Connector arrows converging to Bearer Auth Gate -->
+  <path d="M 255 150 C 310 150, 310 298, 376 298" fill="none" stroke="#94a3b8" stroke-width="1.6"/>
+  <path d="M 255 224 C 310 224, 310 298, 376 298" fill="none" stroke="#94a3b8" stroke-width="1.6"/>
+  <path d="M 255 298 L 376 298" fill="none" stroke="#2563eb" stroke-width="2" marker-end="url(#arrowBlue)"/>
+  <path d="M 255 372 C 310 372, 310 298, 376 298" fill="none" stroke="#94a3b8" stroke-width="1.6"/>
+  <path d="M 255 446 C 310 446, 310 298, 376 298" fill="none" stroke="#94a3b8" stroke-width="1.6"/>
+
+  <!-- Transport callout badge -->
+  <rect x="268" y="264" width="114" height="44" rx="8" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="325" y="283" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#1d4ed8">Bearer Token</text>
+  <text x="325" y="299" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#3b82f6">MCP / REST</text>
+
+  <!-- Column 2: AnchorGraph Server -->
+  <g filter="url(#cardShadow)">
+    <rect x="392" y="102" width="446" height="394" rx="14" fill="#0f172a" stroke="#1e293b" stroke-width="1.5"/>
+    <text x="418" y="134" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#ffffff">AnchorGraph Server</text>
+    <text x="720" y="133" font-family="ui-monospace, monospace" font-size="11" fill="#94a3b8">MIT · Node 22</text>
+
+    <!-- Layer 1: Auth & Isolation -->
+    <rect x="414" y="154" width="402" height="92" rx="10" fill="#1e293b" stroke="#334155"/>
+    <rect x="414" y="154" width="5" height="92" rx="2.5" fill="#3b82f6"/>
+    <text x="434" y="180" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#f8fafc">1. Server-Side Bearer Auth &amp; Scope Isolation</text>
+    <text x="434" y="201" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">SHA-256 ag_tok_* lookup · timingSafeEqual · scrypt admin</text>
+    <text x="434" y="220" font-family="ui-monospace, monospace" font-size="11" fill="#93c5fd">Ignores X-AnchorGraph-User · Admin cross-scope requires auditReason</text>
+    <text x="434" y="236" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Enforces identity filter BEFORE superseded check (0% metadata leak)</text>
+
+    <!-- Layer 2: Retrieval Engine -->
+    <rect x="414" y="262" width="402" height="98" rx="10" fill="#1e293b" stroke="#334155"/>
+    <rect x="414" y="262" width="5" height="98" rx="2.5" fill="#8b5cf6"/>
+    <text x="434" y="288" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#f8fafc">2. Hybrid Lexical + Graph Context Assembly</text>
+    <text x="434" y="309" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">SQLite FTS5 BM25 + 128-dim FNV-1a trigram cosine (lexical)</text>
+    <text x="434" y="328" font-family="ui-monospace, monospace" font-size="11" fill="#c4b5fd">+ 1-hop graph expansion · chars-div-4-heuristic token budget</text>
+    <text x="434" y="346" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Returns current facts, exact node IDs, &amp; redacted Excluded Nodes Log</text>
+
+    <!-- Layer 3: Write Safety & Governance -->
+    <rect x="414" y="376" width="402" height="98" rx="10" fill="#1e293b" stroke="#334155"/>
+    <rect x="414" y="376" width="5" height="98" rx="2.5" fill="#10b981"/>
+    <text x="434" y="402" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#f8fafc">3. Diff-Before-Compile &amp; Governance Controls</text>
+    <text x="434" y="423" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">2-step preview -&gt; human review -&gt; commit (no auto-pinned invariants)</text>
+    <text x="434" y="442" font-family="ui-monospace, monospace" font-size="11" fill="#6ee7b7">SHA-256 FILE drift check · GDPR erasure + token revocation</text>
+    <text x="434" y="460" font-family="ui-monospace, monospace" font-size="10.5" fill="#94a3b8">Optional multi-provider LLM extraction (Gemini, OpenAI, Bedrock, etc.)</text>
+  </g>
+
+  <!-- Arrow to SQLite -->
+  <line x1="838" y1="298" x2="896" y2="298" stroke="#059669" stroke-width="2.2" marker-end="url(#arrowEmerald)"/>
+
+  <!-- Column 3: Local SQLite Store -->
+  <g filter="url(#cardShadow)">
+    <rect x="908" y="140" width="252" height="316" rx="14" fill="#ffffff" stroke="#a7f3d0" stroke-width="1.5"/>
+    <rect x="908" y="140" width="252" height="52" rx="14" fill="#ecfdf5"/>
+    <rect x="908" y="178" width="252" height="14" fill="#ecfdf5"/>
+    <text x="930" y="171" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#065f46">Local SQLite (WAL)</text>
+    <text x="930" y="212" font-family="ui-monospace, monospace" font-size="11" fill="#475569">data/anchorgraph.db</text>
+
+    <rect x="926" y="226" width="216" height="34" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="938" y="247" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600" fill="#0f172a">nodes &amp; edges</text>
+    <text x="1130" y="247" text-anchor="end" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">versioned</text>
+
+    <rect x="926" y="268" width="216" height="34" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="938" y="289" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600" fill="#0f172a">nodes_fts &amp; vectors</text>
+    <text x="1130" y="289" text-anchor="end" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">BM25+trigram</text>
+
+    <rect x="926" y="310" width="216" height="34" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="938" y="331" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600" fill="#0f172a">api_tokens</text>
+    <text x="1130" y="331" text-anchor="end" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">SHA-256</text>
+
+    <rect x="926" y="352" width="216" height="34" rx="6" fill="#f8fafc" stroke="#e2e8f0"/>
+    <text x="938" y="373" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600" fill="#0f172a">audit_events</text>
+    <text x="1130" y="373" text-anchor="end" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">immutable</text>
+
+    <rect x="926" y="394" width="216" height="44" rx="6" fill="#f0fdf4" stroke="#bbf7d0"/>
+    <text x="938" y="413" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#166534">Zero external DB required</text>
+    <text x="938" y="429" font-family="ui-monospace, monospace" font-size="10" fill="#15803d">6.6ms p50 HTTP+Bearer</text>
+  </g>
+</svg>

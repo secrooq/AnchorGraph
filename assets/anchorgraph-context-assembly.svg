@@ -1,0 +1,121 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" width="1200" height="640" role="img" aria-label="AnchorGraph Context Assembly and Retrieval Audit Preview">
+  <defs>
+    <filter id="cardDrop" x="-3%" y="-5%" width="106%" height="114%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.05"/>
+    </filter>
+  </defs>
+
+  <rect width="1200" height="640" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+
+  <!-- Top Query Bar -->
+  <rect x="0.5" y="0.5" width="1199" height="84" rx="14" fill="#ffffff"/>
+  <rect x="0.5" y="60" width="1199" height="24" fill="#ffffff"/>
+  <line x1="0" y1="84.5" x2="1200" y2="84.5" stroke="#e2e8f0"/>
+
+  <text x="28" y="28" font-family="ui-sans-serif, system-ui, sans-serif" font-size="14" font-weight="700" fill="#0f172a">Context Assembly &amp; Retrieval Audit</text>
+  <text x="292" y="28" font-family="ui-monospace, monospace" font-size="11" fill="#64748b">Engine: SQLite FTS5 BM25 + 128-dim FNV-1a Trigram Cosine (lexical) + 1-Hop Graph</text>
+
+  <rect x="28" y="40" width="668" height="32" rx="7" fill="#f8fafc" stroke="#cbd5e1"/>
+  <text x="42" y="61" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" fill="#0f172a">How do we guard concurrent Stripe webhook retries and verify signatures?</text>
+
+  <rect x="708" y="40" width="198" height="32" rx="7" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="720" y="60" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="#334155">Budget: 800 tok (chars/4)</text>
+
+  <rect x="918" y="40" width="142" height="32" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="989" y="60" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="#1d4ed8">maya@acme.dev</text>
+
+  <rect x="1072" y="40" width="100" height="32" rx="7" fill="#2563eb"/>
+  <text x="1122" y="60" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="600" fill="#ffffff">Assemble</text>
+
+  <!-- Measured Telemetry Strip -->
+  <g filter="url(#cardDrop)">
+    <rect x="28" y="102" width="1144" height="58" rx="10" fill="#ffffff" stroke="#e2e8f0"/>
+    <text x="48" y="124" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#64748b">ASSEMBLED PACKET</text>
+    <text x="48" y="146" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#0f172a">412 tok</text>
+
+    <line x1="210" y1="114" x2="210" y2="148" stroke="#e2e8f0"/>
+    <text x="232" y="124" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#64748b">NAIVE FULL HISTORY</text>
+    <text x="232" y="146" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#64748b">1,940 tok</text>
+
+    <line x1="418" y1="114" x2="418" y2="148" stroke="#e2e8f0"/>
+    <text x="440" y="124" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#64748b">EXCLUDED STALE</text>
+    <text x="440" y="146" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#d97706">1 superseded</text>
+
+    <line x1="636" y1="114" x2="636" y2="148" stroke="#e2e8f0"/>
+    <text x="658" y="124" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#64748b">ISOLATED OTHER-USER</text>
+    <text x="658" y="146" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#059669">3 redacted</text>
+
+    <line x1="862" y1="114" x2="862" y2="148" stroke="#e2e8f0"/>
+    <text x="884" y="124" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#64748b">RETRIEVAL LATENCY</text>
+    <text x="884" y="146" font-family="ui-monospace, monospace" font-size="16" font-weight="700" fill="#2563eb">6.6 ms (HTTP+Auth)</text>
+  </g>
+
+  <!-- Left Column: Ranked Retrieved Memories + Excluded Log -->
+  <text x="28" y="190" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">INCLUDED NODES (3)</text>
+
+  <g filter="url(#cardDrop)">
+    <!-- Ranked Card 1 -->
+    <rect x="28" y="202" width="560" height="92" rx="9" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="28" y="202" width="4" height="92" rx="2" fill="#7c3aed"/>
+    <text x="46" y="224" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#7c3aed">node_dec_advisory_lock</text>
+    <text x="572" y="224" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#0f172a">score 94.2 · 148 tok</text>
+    <text x="46" y="246" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">Postgres pg_advisory_xact_lock on Webhook Idempotency Key</text>
+    <text x="46" y="264" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5" fill="#475569">Acquire pg_advisory_xact_lock(hashtext(idempotency_key)) inside ledger transactions.</text>
+    <text x="46" y="283" font-family="ui-monospace, monospace" font-size="10" fill="#2563eb">Signals: FTS5 BM25 · Trigram Hash Cosine · Pinned Invariant</text>
+
+    <!-- Ranked Card 2 -->
+    <rect x="28" y="306" width="560" height="88" rx="9" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="28" y="306" width="4" height="88" rx="2" fill="#059669"/>
+    <text x="46" y="328" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#059669">node_file_rawbody</text>
+    <text x="572" y="328" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#0f172a">score 86.5 · 132 tok</text>
+    <text x="46" y="350" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">src/middleware/rawBody.ts</text>
+    <text x="46" y="368" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5" fill="#475569">Captures raw Buffer before express.json() for Stripe HMAC constructEvent.</text>
+    <text x="46" y="386" font-family="ui-monospace, monospace" font-size="10" fill="#2563eb">Signals: FTS5 BM25 · 1-Hop Graph Neighbor</text>
+
+    <!-- Ranked Card 3 -->
+    <rect x="28" y="406" width="560" height="84" rx="9" fill="#ffffff" stroke="#e2e8f0"/>
+    <rect x="28" y="406" width="4" height="84" rx="2" fill="#059669"/>
+    <text x="46" y="428" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#059669">node_file_ledger</text>
+    <text x="572" y="428" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#0f172a">score 79.1 · 132 tok</text>
+    <text x="46" y="449" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">src/billing/ledger.ts (SHA-256 Synced)</text>
+    <text x="46" y="467" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5" fill="#475569">Implements balanced debit/credit BIGINT pairs under advisory lock.</text>
+    <text x="46" y="483" font-family="ui-monospace, monospace" font-size="10" fill="#2563eb">Signals: 1-Hop Graph (DEPENDS_ON) · Trigram Hash Cosine</text>
+
+    <!-- Excluded Nodes Audit Box -->
+    <rect x="28" y="506" width="560" height="110" rx="9" fill="#fffbeb" stroke="#fde68a"/>
+    <text x="46" y="528" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#92400e">EXCLUDED NODES LOG (4 EXCLUDED · VERIFIABLE)</text>
+    <text x="46" y="550" font-family="ui-monospace, monospace" font-size="10.5" fill="#b45309">[superseded]  node_dec_redis_lock_old — Legacy Redis SETNX Lock</text>
+    <text x="46" y="570" font-family="ui-monospace, monospace" font-size="10.5" fill="#047857">[other_user]  redacted_1 — [Redacted — other user scope]</text>
+    <text x="46" y="590" font-family="ui-monospace, monospace" font-size="10.5" fill="#047857">[other_user]  redacted_2 — [Redacted — other user scope]</text>
+    <text x="46" y="608" font-family="ui-monospace, monospace" font-size="10" fill="#78350f">Other-user metadata &amp; superseded notes are stripped before scoring</text>
+  </g>
+
+  <!-- Right Column: Prompt Packet Preview -->
+  <text x="612" y="190" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="700" fill="#0f172a">ASSEMBLED PROMPT PACKET</text>
+  <rect x="1044" y="175" width="128" height="22" rx="5" fill="#ecfdf5" stroke="#a7f3d0"/>
+  <text x="1108" y="190" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#047857">CURRENT FACTS ONLY</text>
+
+  <g filter="url(#cardDrop)">
+    <rect x="612" y="202" width="560" height="414" rx="10" fill="#0f172a" stroke="#1e293b"/>
+    <text x="634" y="232" font-family="ui-monospace, monospace" font-size="11.5" fill="#94a3b8"># AnchorGraph Scoped Context Packet</text>
+    <text x="634" y="252" font-family="ui-monospace, monospace" font-size="11.5" fill="#93c5fd">Scope: maya@acme.dev (+ org-shared) | Budget: 412 / 800 tok</text>
+    <text x="634" y="272" font-family="ui-monospace, monospace" font-size="11.5" fill="#6ee7b7">Excluded: 1 superseded, 3 other-user (redacted)</text>
+
+    <text x="634" y="306" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">## [node_dec_advisory_lock] Postgres pg_advisory_xact_lock</text>
+    <text x="634" y="326" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">- Acquire pg_advisory_xact_lock(hashtext(idempotency_key))</text>
+    <text x="634" y="344" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">  inside ledger DB transactions with UNIQUE(idempotency_key,</text>
+    <text x="634" y="362" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">  entry_side) to eliminate duplicate webhook postings.</text>
+
+    <text x="634" y="396" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">## [node_file_rawbody] src/middleware/rawBody.ts</text>
+    <text x="634" y="416" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">- Must mount BEFORE global express.json() so Stripe HMAC</text>
+    <text x="634" y="434" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">  signature verification receives untouched raw Buffer bytes.</text>
+
+    <text x="634" y="468" font-family="ui-monospace, monospace" font-size="11.5" font-weight="700" fill="#f8fafc">## [node_file_ledger] src/billing/ledger.ts</text>
+    <text x="634" y="488" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">- Enforces balanced debit/credit integer minor units (BIGINT).</text>
+    <text x="634" y="506" font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">- File SHA-256 verified against workspace checkout.</text>
+
+    <rect x="634" y="534" width="516" height="62" rx="8" fill="#1e293b" stroke="#334155"/>
+    <text x="650" y="556" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#6ee7b7">GROUNDED CITATION CHECK (OPTIONAL LLM SYNTHESIS)</text>
+    <text x="650" y="576" font-family="ui-monospace, monospace" font-size="10.5" fill="#cbd5e1">citedNodeIds: ["node_dec_advisory_lock", "node_file_rawbody"]</text>
+  </g>
+</svg>

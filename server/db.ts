@@ -267,6 +267,11 @@ ensureColumn('interactions', 'superseded_node_ids', "TEXT NOT NULL DEFAULT '[]'"
 ensureColumn('interactions', 'extraction_tokens_used', 'INTEGER NOT NULL DEFAULT 0');
 ensureColumn('mcp_logs', 'user_id', "TEXT NOT NULL DEFAULT 'org-shared'");
 ensureColumn('mcp_logs', 'session_id', "TEXT NOT NULL DEFAULT 'sess_default'");
+ensureColumn('api_tokens', 'expires_at', 'TEXT');
+ensureColumn('audit_events', 'actor_hash', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('audit_events', 'target_user_hash', 'TEXT');
+ensureColumn('audit_events', 'prev_hash', "TEXT NOT NULL DEFAULT 'genesis'");
+ensureColumn('audit_events', 'event_hash', "TEXT NOT NULL DEFAULT ''");
 
 db.exec(`
   CREATE INDEX IF NOT EXISTS idx_nodes_user ON nodes(project_id, user_id);
@@ -521,12 +526,16 @@ interface AuditEventRow {
   id: string;
   project_id: string;
   actor_user_id: string;
+  actor_hash?: string;
   action: string;
   target_node_id: string | null;
   target_user_id: string | null;
+  target_user_hash?: string | null;
   old_value: string;
   new_value: string;
   reason: string;
+  prev_hash?: string;
+  event_hash?: string;
   created_at: string;
 }
 
@@ -615,17 +624,53 @@ function mapInteraction(row: InteractionRow): InteractionRecord {
   };
 }
 
+function hashAuditIdentity(value: string): string {
+  return crypto.createHash('sha256').update(value.trim().toLowerCase(), 'utf8').digest('hex').slice(0, 16);
+}
+
+function computeAuditHash(fields: {
+  prevHash: string;
+  id: string;
+  projectId: string;
+  actorHash: string;
+  action: string;
+  targetNodeId: string | null;
+  targetUserHash: string | null;
+  reason: string;
+  createdAt: string;
+}): string {
+  const payload = [
+    fields.prevHash,
+    fields.id,
+    fields.projectId,
+    fields.actorHash,
+    fields.action,
+    fields.targetNodeId ?? '',
+    fields.targetUserHash ?? '',
+    fields.reason,
+    fields.createdAt,
+  ].join('|');
+  return crypto.createHash('sha256').update(payload, 'utf8').digest('hex').slice(0, 24);
+}
+
 function mapAuditEvent(row: AuditEventRow): AuditEvent {
+  const actorHash = row.actor_hash || hashAuditIdentity(row.actor_user_id);
+  const targetUserHash =
+    row.target_user_hash ?? (row.target_user_id ? hashAuditIdentity(row.target_user_id) : null);
   return {
     id: row.id,
     projectId: row.project_id,
     actorUserId: row.actor_user_id,
+    actorHash,
     action: row.action as AuditAction,
     targetNodeId: row.target_node_id,
     targetUserId: row.target_user_id,
+    targetUserHash,
     oldValue: row.old_value,
     newValue: row.new_value,
     reason: row.reason,
+    prevHash: row.prev_hash || 'genesis',
+    eventHash: row.event_hash || '',
     createdAt: row.created_at,
   };
 }
@@ -1556,20 +1601,49 @@ export function recordAuditEvent(input: {
 }): AuditEvent {
   const id = makeId('aud');
   const now = new Date().toISOString();
+  const cleanActor = input.actorUserId.slice(0, 80);
+  const actorHash = hashAuditIdentity(cleanActor);
+  const cleanTargetUser = input.targetUserId ? input.targetUserId.slice(0, 80) : null;
+  const targetUserHash = cleanTargetUser ? hashAuditIdentity(cleanTargetUser) : null;
+  const cleanReason = (input.reason ?? '').slice(0, 400);
+
+  const prevRow = db
+    .prepare(
+      'SELECT event_hash FROM audit_events WHERE project_id = ? ORDER BY rowid DESC LIMIT 1'
+    )
+    .get(input.projectId) as { event_hash?: string } | undefined;
+  const prevHash = prevRow?.event_hash && prevRow.event_hash.length > 0 ? prevRow.event_hash : 'genesis';
+
+  const eventHash = computeAuditHash({
+    prevHash,
+    id,
+    projectId: input.projectId,
+    actorHash,
+    action: input.action,
+    targetNodeId: input.targetNodeId ?? null,
+    targetUserHash,
+    reason: cleanReason,
+    createdAt: now,
+  });
+
   db.prepare(
     `INSERT INTO audit_events
-      (id, project_id, actor_user_id, action, target_node_id, target_user_id, old_value, new_value, reason, created_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, project_id, actor_user_id, actor_hash, action, target_node_id, target_user_id, target_user_hash, old_value, new_value, reason, prev_hash, event_hash, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     input.projectId,
-    input.actorUserId.slice(0, 80),
+    cleanActor,
+    actorHash,
     input.action,
     input.targetNodeId ?? null,
-    input.targetUserId ?? null,
+    cleanTargetUser,
+    targetUserHash,
     (input.oldValue ?? '').slice(0, 500),
     (input.newValue ?? '').slice(0, 500),
-    (input.reason ?? '').slice(0, 400),
+    cleanReason,
+    prevHash,
+    eventHash,
     now
   );
   const row = db.prepare('SELECT * FROM audit_events WHERE id = ?').get(id) as AuditEventRow;
@@ -1578,9 +1652,46 @@ export function recordAuditEvent(input: {
 
 export function getProjectAuditEvents(projectId: string, limit = 100): AuditEvent[] {
   const rows = db
-    .prepare('SELECT * FROM audit_events WHERE project_id = ? ORDER BY created_at DESC LIMIT ?')
+    .prepare('SELECT * FROM audit_events WHERE project_id = ? ORDER BY rowid DESC LIMIT ?')
     .all(projectId, limit) as AuditEventRow[];
   return rows.map(mapAuditEvent);
+}
+
+export function verifyAuditHashChain(projectId: string): {
+  valid: boolean;
+  checkedCount: number;
+  brokenAtEventId?: string;
+} {
+  const rows = db
+    .prepare('SELECT * FROM audit_events WHERE project_id = ? ORDER BY rowid ASC')
+    .all(projectId) as AuditEventRow[];
+
+  let expectedPrev = 'genesis';
+  for (const row of rows) {
+    const actorHash = row.actor_hash || hashAuditIdentity(row.actor_user_id);
+    const targetUserHash =
+      row.target_user_hash ?? (row.target_user_id ? hashAuditIdentity(row.target_user_id) : null);
+    const storedPrev = row.prev_hash || 'genesis';
+    if (storedPrev !== expectedPrev) {
+      return { valid: false, checkedCount: rows.length, brokenAtEventId: row.id };
+    }
+    const expectedHash = computeAuditHash({
+      prevHash: storedPrev,
+      id: row.id,
+      projectId: row.project_id,
+      actorHash,
+      action: row.action,
+      targetNodeId: row.target_node_id,
+      targetUserHash,
+      reason: row.reason,
+      createdAt: row.created_at,
+    });
+    if (row.event_hash !== expectedHash) {
+      return { valid: false, checkedCount: rows.length, brokenAtEventId: row.id };
+    }
+    expectedPrev = row.event_hash;
+  }
+  return { valid: true, checkedCount: rows.length };
 }
 
 function computeWorkspaceFileHash(filePath: string | null): {
@@ -2432,15 +2543,33 @@ export function assembleScopedContext(params: {
   };
 }
 
-export function exportProjectSnapshot(projectId: string) {
+export function exportProjectSnapshot(
+  projectId: string,
+  scope?: { userId?: string; includeShared?: boolean }
+) {
   const project = getProject(projectId);
   if (!project) return null;
+  let nodes = getProjectNodes(projectId);
+  let edges = getProjectEdges(projectId);
+  let interactions = getProjectInteractions(projectId, 500);
+
+  if (scope?.userId && scope.userId !== 'all') {
+    const allowedScopes = new Set<string>([scope.userId]);
+    if (scope.includeShared !== false) {
+      allowedScopes.add(SHARED_USER_SCOPE);
+    }
+    nodes = nodes.filter((n) => allowedScopes.has(n.userId));
+    const allowedNodeIds = new Set(nodes.map((n) => n.id));
+    edges = edges.filter((e) => allowedNodeIds.has(e.sourceId) && allowedNodeIds.has(e.targetId));
+    interactions = interactions.filter((i) => allowedScopes.has(i.userId));
+  }
+
   return {
     schemaVersion: 2,
     exportedAt: new Date().toISOString(),
     project,
-    nodes: getProjectNodes(projectId),
-    edges: getProjectEdges(projectId),
-    interactions: getProjectInteractions(projectId, 500),
+    nodes,
+    edges,
+    interactions,
   };
 }

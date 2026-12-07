@@ -1,17 +1,18 @@
 <div align="center">
 
+<img src="./assets/anchorgraph-banner.jpg" alt="AnchorGraph — Versioned Graph Memory & MCP Server" width="100%" />
+
 # AnchorGraph
 
 ### Self-Hostable Versioned Graph Memory & MCP Server for Coding Agents
 
-[![Server License: AGPL-3.0](https://img.shields.io/badge/server_license-AGPL--3.0-blue.svg)](./LICENSE)
-[![SDK License: MIT](https://img.shields.io/badge/SDKs-MIT-emerald.svg)](./sdks/typescript/LICENSE)
+[![License: MIT](https://img.shields.io/badge/license-MIT-emerald.svg)](./LICENSE)
 [![CI](https://github.com/secrooq/AnchorGraph/actions/workflows/ci.yml/badge.svg)](https://github.com/secrooq/AnchorGraph/actions/workflows/ci.yml)
 [![MCP Protocol](https://img.shields.io/badge/MCP-2025--03--26-0f172a.svg)](#verified-agent-integrations)
 
 **Server-side Bearer auth · Hybrid lexical+graph retrieval · Supersede audit trail · GDPR per-identity erasure**
 
-[Quickstart](#quickstart) · [Security Model](#security-model) · [Verified Benchmarks & Evals](#verified-benchmarks--evals) · [Verified Agents](#verified-agent-integrations) · [License Split](#license)
+[Visual Overview](#visual-overview) · [Quickstart](#quickstart) · [Security Model](#security-model) · [Verified Benchmarks & Evals](#verified-benchmarks--evals) · [Verified Agents](#verified-agent-integrations) · [License](#license)
 
 </div>
 
@@ -34,13 +35,29 @@ AnchorGraph is a local-first, self-hostable knowledge graph memory server (SQLit
 
 ---
 
+## Visual Overview
+
+### System Architecture & Bearer Auth Flow
+
+![AnchorGraph System Architecture](./assets/anchorgraph-architecture.svg)
+
+### Knowledge Graph & Immutable Version Audit Log
+
+![AnchorGraph Knowledge Graph Workspace](./assets/anchorgraph-graph-preview.svg)
+
+### Context Assembly, Retrieval Signals & Excluded Nodes Audit
+
+![AnchorGraph Context Assembly & Retrieval Audit](./assets/anchorgraph-context-assembly.svg)
+
+---
+
 ## Security Model
 
-1. **First-Run Admin Claim:** On a fresh database (when `ANCHORGRAPH_ADMIN_PASSWORD` is unset), AnchorGraph boots into a one-time Admin Claim screen. The password is salted and hashed with `crypto.scrypt` in SQLite `admin_credentials` and locked once claimed. In production, set `ANCHORGRAPH_ADMIN_PASSWORD` and `ANCHORGRAPH_SESSION_SECRET` via environment variables.
-2. **Scoped Bearer Tokens:** Admins mint per-user Bearer tokens (`ag_tok_...`, displayed once and stored only as SHA-256 hashes in `api_tokens`). Every REST and `/mcp` call derives `userId` and `role` strictly from the verified token on the server.
-3. **No Silent Cross-User Reads:** Non-admin callers can only read their own identity plus `org-shared` records. Cross-scope reads (`userId: "all"`) are restricted to admins and require an explicit written `auditReason`, which is persisted in `audit_events`.
+1. **First-Run Admin Claim:** On a fresh database (when `ANCHORGRAPH_ADMIN_PASSWORD` is unset), AnchorGraph boots into a one-time Admin Claim screen. The password is salted and hashed with `crypto.scrypt` in SQLite `admin_credentials` and locked once claimed (subsequent claim attempts return `409 Conflict`). In production, set `ANCHORGRAPH_ADMIN_PASSWORD` and `ANCHORGRAPH_SESSION_SECRET` via environment variables.
+2. **Scoped Bearer Tokens with Expiry & Audit Logging:** Admins mint per-user Bearer tokens (`ag_tok_...`, shown once, stored only as SHA-256 hashes with an enforced expiry TTL in `api_tokens`). Every issuance and revocation is recorded in the hash-chained `audit_events` table. Every REST and `/mcp` call derives `userId` and `role` strictly from the verified token on the server.
+3. **Audited Cross-Scope Reads & Exports:** Non-admin callers can only read or export their own identity plus `org-shared` records. Admin cross-scope reads (`userId: "all"`) and cross-scope exports (`GET /export?scopeUser=all`) require an explicit written `auditReason`, which is persisted with pseudonymous SHA-256 actor hashes and a tamper-evident SHA-256 hash chain (`prev_hash → event_hash`, zero raw memory text).
 4. **In-Memory Browser Sessions:** The web UI keeps session/API Bearer tokens strictly in React memory (never `localStorage` or `sessionStorage`).
-5. **Hard Erasure & Retention:** `DELETE /api/projects/:id/identities/:userId` removes an identity's nodes, interactions, and tokens (preserving an erasure audit entry). Admins can purge aged non-pinned superseded records via `POST /api/projects/:id/retention/purge`.
+5. **Hard Erasure & Retention:** `DELETE /api/projects/:id/identities/:userId` removes an identity's nodes, interactions, and revokes their active Bearer tokens while recording a hash-chained erasure event. Admins can purge aged non-pinned superseded records via `POST /api/projects/:id/retention/purge`.
 
 ---
 
@@ -166,7 +183,7 @@ docker compose up -d
 
 ### Cloudflare Containers / Custom Hosting
 
-See `wrangler.jsonc`, `Dockerfile`, and `docker-compose.yml` for containerized deployment behind HTTPS with persistent volume storage for `data/anchorgraph.db`.
+See `wrangler.toml`, `deploy/DEPLOYMENT.md`, `Dockerfile`, and `docker-compose.yml` for containerized deployment behind HTTPS with persistent volume storage for `data/anchorgraph.db`.
 
 ---
 
@@ -181,8 +198,4 @@ AnchorGraph includes optional starter templates for **Software Engineering**, **
 
 ## License
 
-AnchorGraph uses a clean server/SDK license split:
-
-- **AnchorGraph Server & Web UI:** Licensed under the **[GNU Affero General Public License v3.0 (AGPL-3.0)](./LICENSE)**. Self-hosting for your team is free; if you modify and operate the server as a network service, you must publish your server modifications under AGPL-3.0.
-- **TypeScript & Python Client SDKs (`/sdks/typescript`, `/sdks/python`):** Licensed under the **[MIT License](./sdks/typescript/LICENSE)** so proprietary and commercial applications can call an AnchorGraph server without copyleft obligations on client code.
-- **AnchorGraph Cloud (Planned Commercial):** A managed hosted offering with commercial licensing and SLAs is planned for the future.
+AnchorGraph (server, web UI, and TypeScript/Python client SDKs under `/sdks/`) is licensed under the **[MIT License](./LICENSE)** (with an additional copy at [`sdks/LICENSE-MIT`](./sdks/LICENSE-MIT)). You can self-host, modify, and embed AnchorGraph freely in open-source or commercial products.

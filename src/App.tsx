@@ -416,7 +416,12 @@ export default function App() {
 
   const handleExportSnapshot = async () => {
     if (!activeProjectId || !graphData) return;
-    const snapshot = await api.exportSnapshot(activeProjectId);
+    const scope = activeUserScope || authenticatedUserId;
+    const snapshot = await api.exportSnapshot(activeProjectId, {
+      scopeUser: scope,
+      includeShared,
+      auditReason: scope !== authenticatedUserId ? appliedAuditReason : undefined,
+    });
     const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -424,7 +429,10 @@ export default function App() {
     a.download = `${graphData.project.repoSlug.replace(/[^a-z0-9-_]+/gi, '_')}-memory.json`;
     a.click();
     URL.revokeObjectURL(url);
-    showNotice('Exported portable JSON graph snapshot.');
+    showNotice(`Exported scoped JSON snapshot (${scope}).`);
+    if (scope !== authenticatedUserId) {
+      await refreshActiveProject();
+    }
   };
 
   if (authChecking) {
@@ -576,13 +584,25 @@ export default function App() {
                 </div>
               ) : (
                 <>
-                  <button
-                    type="button"
-                    onClick={() => setAuditPanelOpen((v) => !v)}
-                    className="text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:underline"
-                  >
-                    {auditPanelOpen ? 'Cancel Cross-Scope Audit' : 'Admin Cross-Scope Audit…'}
-                  </button>
+                  <div className="flex items-center justify-between gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setAuditPanelOpen((v) => !v)}
+                      className="text-[11px] font-medium text-amber-700 dark:text-amber-400 hover:underline whitespace-nowrap"
+                    >
+                      {auditPanelOpen ? 'Cancel Audit' : 'Cross-Scope Audit'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveTab('cost');
+                        setSidebarOpen(false);
+                      }}
+                      className="text-[11px] font-mono text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 whitespace-nowrap"
+                    >
+                      Audit Log
+                    </button>
+                  </div>
                   {auditPanelOpen && (
                     <form onSubmit={handleEnableCrossScopeAudit} className="mt-2 space-y-2">
                       <select
@@ -847,6 +867,7 @@ export default function App() {
               project={graphData.project}
               savingsSummary={graphData.savingsSummary}
               auditEvents={graphData.auditEvents ?? []}
+              auditChainValid={graphData.auditChainValid ?? true}
               identities={identityUsers}
               authenticatedUserId={authenticatedUserId}
               isAdmin={isAdmin}

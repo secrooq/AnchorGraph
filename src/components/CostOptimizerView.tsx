@@ -27,6 +27,7 @@ interface CostOptimizerViewProps {
   project: Project;
   savingsSummary: SavingsSummary;
   auditEvents: AuditEvent[];
+  auditChainValid: boolean;
   identities: string[];
   authenticatedUserId: string;
   isAdmin: boolean;
@@ -85,6 +86,7 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
   project,
   savingsSummary,
   auditEvents,
+  auditChainValid,
   identities,
   authenticatedUserId,
   isAdmin,
@@ -310,7 +312,9 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                 Extraction LLM Overhead
               </div>
               <div className="mt-1 text-xl font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-400">
-                -{savingsSummary.totalExtractionTokensSpent.toLocaleString()}{' '}
+                {savingsSummary.totalExtractionTokensSpent > 0
+                  ? `-${savingsSummary.totalExtractionTokensSpent.toLocaleString()}`
+                  : '0'}{' '}
                 <span className="text-xs font-normal">tok</span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
@@ -660,19 +664,33 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
             </form>
           </div>
 
-          {/* Immutable Audit Events Table */}
+          {/* Immutable Hash-Chained Audit Events Table */}
           <div>
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Audit Log (Supersedes, Cross-Scope Reads, Erasures, Token Lifecycle)
-              </h3>
-              <span className="text-[11px] font-mono tabular-nums text-slate-400">
-                {auditEvents.length} events
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div>
+                <h3 className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  Tamper-Evident Audit Log (Hashed Identities · No Raw Memory Content)
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  Records supersedes, cross-scope reads/exports, token issuance/revocation, erasures, and retention purges.
+                </p>
+              </div>
+              <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums">
+                <span
+                  className={
+                    auditChainValid
+                      ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                      : 'text-red-600 dark:text-red-400 font-semibold'
+                  }
+                >
+                  {auditChainValid ? 'SHA-256 Chain Verified' : 'Hash Chain Mismatch'}
+                </span>
+                <span className="text-slate-400">{auditEvents.length} events</span>
+              </div>
             </div>
             {auditEvents.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                No governance events recorded yet.
+                No governance events recorded yet. Issue a scoped token, supersede a fact, or open a cross-scope audit to record the first hash-chained entry.
               </p>
             ) : (
               <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-md">
@@ -680,9 +698,10 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                   <thead>
                     <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-[11px] text-slate-500 dark:text-slate-400">
                       <th className="py-2 px-3">Action</th>
-                      <th className="py-2 px-3">Actor</th>
-                      <th className="py-2 px-3">Target</th>
-                      <th className="py-2 px-3">Reason / Change</th>
+                      <th className="py-2 px-3">Actor Hash</th>
+                      <th className="py-2 px-3">Target Hash / ID</th>
+                      <th className="py-2 px-3">Reason / Metadata</th>
+                      <th className="py-2 px-3">Hash Chain</th>
                       <th className="py-2 px-3 text-right">Timestamp</th>
                     </tr>
                   </thead>
@@ -692,14 +711,25 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
                         <td className="py-2 px-3 font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200 whitespace-nowrap">
                           {ev.action}
                         </td>
-                        <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                          {ev.actorUserId}
+                        <td
+                          title={`SHA-256 pseudonymous hash (${ev.actorHash})`}
+                          className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                        >
+                          sha256:{ev.actorHash.slice(0, 10)}
                         </td>
                         <td className="py-2 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-400 whitespace-nowrap">
-                          {ev.targetUserId || ev.targetNodeId || '—'}
+                          {ev.targetUserHash
+                            ? `sha256:${ev.targetUserHash.slice(0, 10)}`
+                            : ev.targetNodeId || '—'}
                         </td>
-                        <td className="py-2 px-3 text-slate-600 dark:text-slate-400 max-w-md truncate">
+                        <td className="py-2 px-3 text-slate-600 dark:text-slate-400 max-w-sm truncate">
                           {ev.reason || ev.newValue || '—'}
+                        </td>
+                        <td
+                          title={`prev=${ev.prevHash} -> hash=${ev.eventHash}`}
+                          className="py-2 px-3 font-mono text-[10px] text-slate-500 dark:text-slate-400 whitespace-nowrap"
+                        >
+                          {ev.prevHash.slice(0, 6)}→{ev.eventHash.slice(0, 10)}
                         </td>
                         <td className="py-2 px-3 text-right font-mono text-[11px] text-slate-400 whitespace-nowrap">
                           {formatTimestamp(ev.createdAt)}
@@ -849,13 +879,13 @@ export const CostOptimizerView: React.FC<CostOptimizerViewProps> = ({
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 flex flex-col justify-between gap-4">
             <div className="space-y-2">
               <div className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400">
-                Self-Hosted · Server AGPL-3.0 / Client SDKs MIT
+                Self-Hosted · MIT License (Server, UI &amp; SDKs)
               </div>
               <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Open-Source Server + Permissive MIT SDKs
+                Permissive Open-Source License (MIT)
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-                The AnchorGraph server is licensed under AGPL-3.0 so hosted improvements stay open, while the TypeScript and Python client SDKs under <code className="font-mono">sdks/</code> are licensed under MIT so teams can embed them into proprietary products without copyleft friction.
+                AnchorGraph server, web UI, and the TypeScript &amp; Python client SDKs under <code className="font-mono">sdks/</code> are licensed under the MIT License (<code className="font-mono">LICENSE</code> and <code className="font-mono">sdks/LICENSE-MIT</code>) for unrestricted self-hosting and commercial embedding.
               </p>
             </div>
             <div>

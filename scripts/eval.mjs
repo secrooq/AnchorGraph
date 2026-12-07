@@ -27,9 +27,13 @@ import {
   createEdge,
   createNode,
   createProject,
+  db,
   deleteProject,
+  exportProjectSnapshot,
+  recordAuditEvent,
   SHARED_USER_SCOPE,
   supersedeNode,
+  verifyAuditHashChain,
 } from '../server/db.ts';
 import { createScopedApiToken, revokeApiToken, verifyApiToken } from '../server/auth.ts';
 
@@ -647,11 +651,37 @@ async function runHttpEndToEndLatency(projectId, aliceToken, bobToken, questions
     for await (const c of req) chunks.push(c);
     const body = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
 
-    // Enforce server-side identity strictly from Bearer token
+    // Enforce server-side identity strictly from Bearer token, plus admin auditReason gate
+    let effectiveUserId = auth.userId;
+    if (body.scopeUser && body.scopeUser !== auth.userId) {
+      if (auth.role !== 'admin') {
+        res.writeHead(403, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Forbidden' }));
+        return;
+      }
+      const auditReason = String(body.auditReason || '').trim();
+      if (auditReason.length < 5) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: 'auditReason (>= 5 chars) is required for cross-scope read.' }));
+        return;
+      }
+      effectiveUserId = String(body.scopeUser);
+      recordAuditEvent({
+        projectId,
+        actorUserId: auth.userId,
+        actorRole: auth.role,
+        action: 'CROSS_SCOPE_READ',
+        targetUserId: effectiveUserId,
+        reason: auditReason,
+        endpoint: 'POST /eval/assemble',
+        metadata: { source: 'eval-suite' },
+      });
+    }
+
     const result = assembleScopedContext({
       projectId,
       query: String(body.query || ''),
-      userId: auth.userId,
+      userId: effectiveUserId,
       includeShared: true,
       includeSuperseded: false,
       tokenBudget: 850,
@@ -668,6 +698,16 @@ async function runHttpEndToEndLatency(projectId, aliceToken, bobToken, questions
 
   const httpLatencies = [];
   let httpCrossUserLeaks = 0;
+  let adminMissingReasonBlocked = false;
+  let adminWithReasonAllowed = false;
+
+  const adminIssued = createScopedApiToken({
+    label: 'eval-admin',
+    userId: 'admin@eval.dev',
+    role: 'admin',
+    createdBy: 'eval-suite',
+    expiresInDays: 7,
+  });
 
   try {
     for (const q of questions) {
@@ -694,7 +734,34 @@ async function runHttpEndToEndLatency(projectId, aliceToken, bobToken, questions
         }
       }
     }
+
+    // Verify admin cross-scope read without auditReason returns 400
+    const missingReasonResp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminIssued.token}`,
+      },
+      body: JSON.stringify({ query: 'rebate tier', scopeUser: 'bob@eval.dev' }),
+    });
+    adminMissingReasonBlocked = missingReasonResp.status === 400;
+
+    // Verify admin cross-scope read WITH auditReason returns 200 and logs audit event
+    const withReasonResp = await fetch(url, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${adminIssued.token}`,
+      },
+      body: JSON.stringify({
+        query: 'rebate tier',
+        scopeUser: 'bob@eval.dev',
+        auditReason: 'Automated eval governance audit verification',
+      }),
+    });
+    adminWithReasonAllowed = withReasonResp.status === 200;
   } finally {
+    revokeApiToken(adminIssued.summary.id);
     await new Promise((resolve) => server.close(resolve));
   }
 
@@ -703,6 +770,8 @@ async function runHttpEndToEndLatency(projectId, aliceToken, bobToken, questions
     p50Ms: percentile(httpLatencies, 0.5),
     p95Ms: percentile(httpLatencies, 0.95),
     httpCrossUserLeaks,
+    adminMissingReasonBlocked,
+    adminWithReasonAllowed,
   };
 }
 
@@ -792,6 +861,43 @@ async function main() {
       questions
     );
 
+    // Governance checks: expired token rejection, scoped export isolation, SHA-256 audit hash chain
+    const expTokenIssued = createScopedApiToken({
+      label: 'eval-expiry-test',
+      userId: 'alice@eval.dev',
+      role: 'user',
+      createdBy: 'eval-suite',
+      expiresInDays: 1,
+    });
+    let expiredTokenRejected = false;
+    try {
+      db.prepare('UPDATE api_tokens SET expires_at = ? WHERE id = ?').run(
+        new Date(Date.now() - 60_000).toISOString(),
+        expTokenIssued.summary.id
+      );
+      expiredTokenRejected = verifyApiToken(expTokenIssued.token) === null;
+    } finally {
+      revokeApiToken(expTokenIssued.summary.id);
+    }
+
+    recordAuditEvent({
+      projectId: project.id,
+      actorUserId: 'admin@eval.dev',
+      actorRole: 'admin',
+      action: 'TOKEN_CREATED',
+      targetUserId: 'alice@eval.dev',
+      reason: 'Eval token issuance audit check',
+      endpoint: 'POST /api/tokens',
+      metadata: { expiresInDays: 7 },
+    });
+    const auditChain = verifyAuditHashChain(project.id);
+
+    const aliceExport = exportProjectSnapshot(project.id, {
+      userId: 'alice@eval.dev',
+      includeShared: true,
+    });
+    const exportCrossUserLeaks = (aliceExport?.nodes || []).filter((n) => n.userId === 'bob@eval.dev').length;
+
     const recall5Pct = Number(((recallAt5Hits / scorableCount) * 100).toFixed(1));
     const recall8Pct = Number(((recallAt8Hits / scorableCount) * 100).toFixed(1));
     const mrr = Number((mrrSum / scorableCount).toFixed(3));
@@ -812,14 +918,28 @@ async function main() {
     console.log(`| Cross-User Leakage (${questions.length * 2} runs) | **${crossUserPct}%** (${crossUserLeaks + httpResult.httpCrossUserLeaks} leaks) | Includes adversarial spoofed-header probes |`);
     console.log(`| In-Process SQLite Latency | p50 **${inProcP50} ms** / p95 **${inProcP95} ms** | Direct assembleScopedContext() |`);
     console.log(`| End-to-End HTTP + Bearer Latency | p50 **${httpResult.p50Ms} ms** / p95 **${httpResult.p95Ms} ms** | Local loopback HTTP + SHA-256 auth + SQLite |`);
+    console.log(`| Admin Missing-Reason Guard | **${httpResult.adminMissingReasonBlocked && httpResult.adminWithReasonAllowed ? 'PASS' : 'FAIL'}** | HTTP 400 without reason, HTTP 200 + audit with reason |`);
+    console.log(`| Audit Log SHA-256 Hash Chain | **${auditChain.valid ? 'VERIFIED' : 'BROKEN'}** (${auditChain.checkedCount} events) | Tamper-evident prev_hash -> event_hash chain |`);
+    console.log(`| Expired Bearer Token Rejected | **${expiredTokenRejected ? 'PASS' : 'FAIL'}** | Past expires_at returns null (HTTP 401) |`);
+    console.log(`| Scoped Export Isolation | **${exportCrossUserLeaks === 0 ? 'PASS' : 'FAIL'}** (${exportCrossUserLeaks} leaks) | Alice snapshot excludes all Bob private nodes |`);
     console.log('');
 
     if (misses.length > 0) {
       console.log(`Missed retrieval questions: ${misses.join(', ')}`);
     }
 
-    if (staleLeaks > 0 || crossUserLeaks > 0 || httpResult.httpCrossUserLeaks > 0) {
-      console.error('EVAL FAILED: Non-zero stale or cross-user leakage detected.');
+    if (
+      staleLeaks > 0 ||
+      crossUserLeaks > 0 ||
+      httpResult.httpCrossUserLeaks > 0 ||
+      !httpResult.adminMissingReasonBlocked ||
+      !httpResult.adminWithReasonAllowed ||
+      !auditChain.valid ||
+      auditChain.checkedCount < 2 ||
+      !expiredTokenRejected ||
+      exportCrossUserLeaks > 0
+    ) {
+      console.error('EVAL FAILED: Security, governance, or leakage assertion failed.');
       process.exitCode = 1;
     }
     if (recall8Pct < 85) {

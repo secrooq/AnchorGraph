@@ -39,7 +39,7 @@ npx wrangler deploy
 git clone https://github.com/secrooq/AnchorGraph.git
 cd AnchorGraph
 cp .env.example .env
-# Edit .env with your preferred AI provider key (or leave blank for zero-key SQLite mode) + MCP_API_TOKEN
+# Edit .env: set ANCHORGRAPH_ADMIN_PASSWORD, ANCHORGRAPH_SESSION_SECRET, and optional AI provider keys
 docker compose up -d
 ```
 

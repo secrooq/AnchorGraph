@@ -1,0 +1,195 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 660" width="1200" height="660" role="img" aria-label="AnchorGraph Knowledge Graph Workspace Preview">
+  <defs>
+    <pattern id="canvasDots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="2" cy="2" r="1" fill="#cbd5e1" opacity="0.7"/>
+    </pattern>
+    <marker id="edgeArrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#64748b"/>
+    </marker>
+    <marker id="edgeAmber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#d97706"/>
+    </marker>
+    <filter id="softShadow" x="-4%" y="-6%" width="108%" height="116%">
+      <feDropShadow dx="0" dy="2" stdDeviation="3" flood-color="#0f172a" flood-opacity="0.06"/>
+    </filter>
+  </defs>
+
+  <!-- Outer Frame -->
+  <rect width="1200" height="660" rx="14" fill="#f8fafc" stroke="#cbd5e1"/>
+
+  <!-- Left Sidebar -->
+  <rect x="0.5" y="0.5" width="228" height="659" rx="14" fill="#ffffff"/>
+  <rect x="214" y="0.5" width="14" height="659" fill="#ffffff"/>
+  <line x1="228" y1="0" x2="228" y2="660" stroke="#e2e8f0"/>
+
+  <!-- Brand -->
+  <rect x="20" y="20" width="26" height="26" rx="6" fill="#2563eb"/>
+  <path d="M 27 39 L 33 27 L 39 39 M 29.5 35 L 36.5 35" stroke="#ffffff" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="54" y="39" font-family="ui-sans-serif, system-ui, sans-serif" font-size="16" font-weight="700" fill="#0f172a">AnchorGraph</text>
+
+  <!-- Project Selector -->
+  <text x="20" y="76" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#64748b">WORKSPACE</text>
+  <rect x="20" y="84" width="188" height="36" rx="7" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="30" y="106" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#0f172a">Checkout Ledger</text>
+
+  <!-- Verified Identity Box (NO All Identities dropdown for non-admins) -->
+  <text x="20" y="144" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" font-weight="600" fill="#64748b">VERIFIED IDENTITY</text>
+  <rect x="20" y="152" width="188" height="54" rx="7" fill="#eff6ff" stroke="#bfdbfe"/>
+  <text x="30" y="172" font-family="ui-monospace, monospace" font-size="11.5" font-weight="600" fill="#1e3a8a">maya@acme.dev</text>
+  <text x="30" y="192" font-family="ui-monospace, monospace" font-size="10" fill="#2563eb">Bearer scoped · + org-shared</text>
+
+  <!-- Sidebar Nav -->
+  <rect x="14" y="226" width="200" height="34" rx="7" fill="#eff6ff"/>
+  <text x="30" y="247" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" font-weight="600" fill="#1d4ed8">Knowledge Graph</text>
+  <text x="198" y="247" text-anchor="end" font-family="ui-monospace, monospace" font-size="11" font-weight="600" fill="#2563eb">15</text>
+
+  <text x="30" y="284" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" fill="#475569">Context Assembly</text>
+  <text x="30" y="318" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" fill="#475569">Cost &amp; Governance</text>
+  <text x="30" y="352" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" fill="#475569">Memory Stream</text>
+  <text x="30" y="386" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12.5" fill="#475569">MCP &amp; Self-Host</text>
+
+  <!-- Bottom Counts -->
+  <line x1="20" y1="588" x2="208" y2="588" stroke="#e2e8f0"/>
+  <text x="24" y="614" font-family="ui-monospace, monospace" font-size="14" font-weight="700" fill="#0f172a">14</text>
+  <text x="24" y="632" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" fill="#64748b">Current</text>
+  <text x="96" y="614" font-family="ui-monospace, monospace" font-size="14" font-weight="700" fill="#d97706">1</text>
+  <text x="96" y="632" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" fill="#64748b">Stale</text>
+  <text x="162" y="614" font-family="ui-monospace, monospace" font-size="14" font-weight="700" fill="#059669">15</text>
+  <text x="162" y="632" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" fill="#64748b">Visible</text>
+
+  <!-- Top Toolbar -->
+  <rect x="229" y="0.5" width="970" height="52" fill="#ffffff"/>
+  <line x1="228" y1="52.5" x2="1200" y2="52.5" stroke="#e2e8f0"/>
+  <text x="250" y="31" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13.5" font-weight="600" fill="#0f172a">Checkout Ledger / Knowledge Graph</text>
+  <rect x="700" y="13" width="160" height="27" rx="6" fill="#f1f5f9" stroke="#e2e8f0"/>
+  <text x="780" y="30" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10.5" fill="#475569">14 Current · 1 Superseded</text>
+  <rect x="1034" y="11" width="146" height="30" rx="6" fill="#2563eb"/>
+  <text x="1107" y="30" text-anchor="middle" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" font-weight="600" fill="#ffffff">+ Record Interaction</text>
+
+  <!-- Graph Canvas Area -->
+  <rect x="229" y="53" width="661" height="606" fill="#f8fafc"/>
+  <rect x="229" y="53" width="661" height="606" fill="url(#canvasDots)"/>
+
+  <!-- Directed Edges (non-overlapping paths) -->
+  <!-- Advisory Lock DECIDES Double-Entry Core -->
+  <path d="M 556 150 L 478 150" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#edgeArrow)"/>
+  <rect x="492" y="137" width="52" height="16" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="518" y="148.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="8.5" font-weight="600" fill="#475569">DECIDES</text>
+
+  <!-- Advisory Lock SUPERSEDES Legacy Redis Lock -->
+  <path d="M 678 198 L 678 262" fill="none" stroke="#d97706" stroke-width="1.8" stroke-dasharray="5 4" marker-end="url(#edgeAmber)"/>
+  <rect x="639" y="220" width="78" height="16" rx="4" fill="#fffbeb" stroke="#fde68a"/>
+  <text x="678" y="231.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="8.5" font-weight="600" fill="#b45309">SUPERSEDES</text>
+
+  <!-- File ledger.ts REFERENCES Core -->
+  <path d="M 366 270 L 366 206" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#edgeArrow)"/>
+  <rect x="331" y="228" width="70" height="16" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="366" y="239.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="8.5" font-weight="600" fill="#475569">REFERENCES</text>
+
+  <!-- File ledger.ts FIXES Bug -->
+  <path d="M 366 376 L 366 446" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#edgeArrow)"/>
+  <rect x="346" y="401" width="40" height="16" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="366" y="412.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="8.5" font-weight="600" fill="#475569">FIXES</text>
+
+  <!-- Command EXECUTES / VERIFIES -->
+  <path d="M 556 500 L 478 500" fill="none" stroke="#64748b" stroke-width="1.6" marker-end="url(#edgeArrow)"/>
+  <rect x="492" y="487" width="52" height="16" rx="4" fill="#ffffff" stroke="#e2e8f0"/>
+  <text x="518" y="498.5" text-anchor="middle" font-family="ui-monospace, monospace" font-size="8.5" font-weight="600" fill="#475569">FIXES</text>
+
+  <!-- Non-overlapping Node Cards -->
+  <g filter="url(#softShadow)">
+    <!-- Node 1: Architecture -->
+    <rect x="256" y="100" width="216" height="98" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
+    <rect x="256" y="100" width="216" height="4" rx="2" fill="#2563eb"/>
+    <text x="270" y="122" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#2563eb">ARCH · PINNED</text>
+    <text x="270" y="143" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">Double-Entry Ledger Core</text>
+    <text x="270" y="162" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#475569">Balanced debit/credit BIGINT pairs</text>
+    <text x="270" y="184" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">org-shared</text>
+
+    <!-- Node 2: Current Decision -->
+    <rect x="556" y="100" width="248" height="98" rx="9" fill="#ffffff" stroke="#7c3aed" stroke-width="2"/>
+    <rect x="556" y="100" width="248" height="4" rx="2" fill="#7c3aed"/>
+    <text x="570" y="122" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#7c3aed">DECISION · PINNED</text>
+    <text x="570" y="143" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">Postgres pg_advisory_xact_lock</text>
+    <text x="570" y="162" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#475569">Serializes webhook idempotency keys</text>
+    <text x="570" y="184" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">org-shared · current</text>
+
+    <!-- Node 3: File Node (SHA-256 Synced) -->
+    <rect x="256" y="272" width="216" height="102" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
+    <rect x="256" y="272" width="216" height="4" rx="2" fill="#059669"/>
+    <text x="270" y="294" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#059669">FILE · SHA-256 SYNCED</text>
+    <text x="270" y="315" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">src/billing/ledger.ts</text>
+    <text x="270" y="334" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#475569">postLedgerEntry() advisory lock</text>
+    <text x="270" y="358" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">maya@acme.dev</text>
+
+    <!-- Node 4: Superseded Decision -->
+    <rect x="556" y="272" width="248" height="102" rx="9" fill="#fffbeb" stroke="#fcd34d" stroke-dasharray="5 3"/>
+    <rect x="556" y="272" width="248" height="4" rx="2" fill="#d97706"/>
+    <text x="570" y="294" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#b45309">SUPERSEDED · EXCLUDED</text>
+    <text x="570" y="315" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#78350f" text-decoration="line-through">Legacy Redis SETNX Lock</text>
+    <text x="570" y="334" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#92400e">5s TTL expired under slow commits</text>
+    <text x="570" y="358" font-family="ui-monospace, monospace" font-size="10" fill="#b45309">Audit trail preserved</text>
+
+    <!-- Node 5: Bug -->
+    <rect x="256" y="452" width="216" height="96" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
+    <rect x="256" y="452" width="216" height="4" rx="2" fill="#dc2626"/>
+    <text x="270" y="474" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#dc2626">BUG · RESOLVED</text>
+    <text x="270" y="495" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" font-weight="600" fill="#0f172a">Concurrent Double-Charge</text>
+    <text x="270" y="514" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#475569">READ COMMITTED race condition</text>
+    <text x="270" y="535" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">maya@acme.dev</text>
+
+    <!-- Node 6: Command -->
+    <rect x="556" y="452" width="248" height="96" rx="9" fill="#ffffff" stroke="#cbd5e1"/>
+    <rect x="556" y="452" width="248" height="4" rx="2" fill="#d97706"/>
+    <text x="570" y="474" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#b45309">COMMAND</text>
+    <text x="570" y="495" font-family="ui-monospace, monospace" font-size="12" font-weight="600" fill="#0f172a">npm run test:webhook-replay</text>
+    <text x="570" y="514" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#475569">20x parallel replay regression gate</text>
+    <text x="570" y="535" font-family="ui-monospace, monospace" font-size="10" fill="#64748b">devon@acme.dev</text>
+  </g>
+
+  <!-- Canvas Legend -->
+  <rect x="256" y="588" width="548" height="44" rx="8" fill="#ffffff" stroke="#e2e8f0"/>
+  <circle cx="278" cy="610" r="5" fill="#2563eb"/><text x="290" y="614" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#334155">Architecture</text>
+  <circle cx="378" cy="610" r="5" fill="#7c3aed"/><text x="390" y="614" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#334155">Decision</text>
+  <circle cx="458" cy="610" r="5" fill="#059669"/><text x="470" y="614" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#334155">File (SHA-256)</text>
+  <circle cx="566" cy="610" r="5" fill="#d97706"/><text x="578" y="614" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#334155">Command</text>
+  <circle cx="656" cy="610" r="5" fill="#dc2626"/><text x="668" y="614" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#334155">Bug</text>
+  <line x1="708" y1="610" x2="730" y2="610" stroke="#d97706" stroke-width="2" stroke-dasharray="4 3"/>
+  <text x="738" y="614" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#b45309">Superseded</text>
+
+  <!-- Right Panel: Node Inspector -->
+  <rect x="890" y="53" width="309.5" height="606" fill="#ffffff"/>
+  <line x1="890" y1="53" x2="890" y2="660" stroke="#e2e8f0"/>
+
+  <text x="912" y="84" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#7c3aed">DECISION · NODE INSPECTOR</text>
+  <text x="912" y="110" font-family="ui-sans-serif, system-ui, sans-serif" font-size="15" font-weight="700" fill="#0f172a">Postgres pg_advisory_xact_lock</text>
+  <text x="912" y="130" font-family="ui-monospace, monospace" font-size="10.5" fill="#64748b">id: node_dec_advisory_lock</text>
+
+  <!-- Sync & Scope metadata -->
+  <rect x="912" y="148" width="266" height="66" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="924" y="168" font-family="ui-monospace, monospace" font-size="10.5" fill="#475569">Scope:   org-shared (current)</text>
+  <text x="924" y="186" font-family="ui-monospace, monospace" font-size="10.5" fill="#475569">File:    src/billing/ledger.ts</text>
+  <text x="924" y="204" font-family="ui-monospace, monospace" font-size="10.5" font-weight="600" fill="#059669">Status:  SHA-256 Synced (a93f1c...)</text>
+
+  <!-- Summary -->
+  <text x="912" y="242" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" font-weight="600" fill="#64748b">SUMMARY</text>
+  <text x="912" y="262" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#1e293b">Acquire pg_advisory_xact_lock inside</text>
+  <text x="912" y="280" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#1e293b">ledger transactions paired with UNIQUE</text>
+  <text x="912" y="298" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#1e293b">(idempotency_key, entry_side).</text>
+
+  <!-- Immutable Audit Log -->
+  <line x1="912" y1="322" x2="1178" y2="322" stroke="#e2e8f0"/>
+  <text x="912" y="346" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" font-weight="700" fill="#0f172a">VERSION AUDIT LOG (IMMUTABLE)</text>
+
+  <rect x="912" y="360" width="266" height="84" rx="8" fill="#fffbeb" stroke="#fde68a"/>
+  <text x="924" y="380" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#b45309">SUPERSEDE</text>
+  <text x="1166" y="380" text-anchor="end" font-family="ui-monospace, monospace" font-size="9.5" fill="#92400e">maya@acme.dev</text>
+  <text x="924" y="399" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#78350f">Replaced Legacy Redis SETNX Lock</text>
+  <text x="924" y="416" font-family="ui-sans-serif, system-ui, sans-serif" font-size="10.5" fill="#92400e">Reason: TTL expired under slow commits</text>
+  <text x="924" y="434" font-family="ui-monospace, monospace" font-size="9.5" fill="#b45309">evt_91a2c · recorded in audit_events</text>
+
+  <rect x="912" y="458" width="266" height="66" rx="8" fill="#f8fafc" stroke="#e2e8f0"/>
+  <text x="924" y="478" font-family="ui-monospace, monospace" font-size="10.5" font-weight="700" fill="#2563eb">HUMAN INVARIANT PIN</text>
+  <text x="924" y="497" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11" fill="#334155">Pinned manually during Diff-Before-Compile</text>
+  <text x="924" y="514" font-family="ui-monospace, monospace" font-size="9.5" fill="#64748b">Unattended MCP writes never auto-pin</text>
+</svg>
