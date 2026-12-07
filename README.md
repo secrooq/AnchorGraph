@@ -12,7 +12,7 @@
 
 **Server-side Bearer auth · Hybrid lexical+graph retrieval · Supersede audit trail · GDPR per-identity erasure**
 
-[Visual Overview](#visual-overview) · [Quickstart](#quickstart) · [Security Model](#security-model) · [Verified Benchmarks & Evals](#verified-benchmarks--evals) · [Verified Agents](#verified-agent-integrations) · [License](#license)
+[How It Works](#how-it-works-ai-agents-permanent-memory--cost-reduction) · [Visual Overview](#visual-overview) · [Quickstart](#quickstart) · [Security Model](#security-model) · [Verified Benchmarks & Evals](#verified-benchmarks--evals) · [Verified Agents](#verified-agent-integrations) · [License](#license)
 
 </div>
 
@@ -32,6 +32,46 @@ AnchorGraph is a local-first, self-hostable knowledge graph memory server (SQLit
 | **Tokenizer** | `chars-div-4-heuristic` (`Math.ceil(chars / 4)`), labeled explicitly in UI and telemetry. |
 | **Write Safety** | 2-step **Diff-Before-Compile** preview (`POST /interactions/preview` → human review → `POST /interactions/commit`). Unattended MCP/hook captures never auto-pin invariants. |
 | **Governance** | Immutable `audit_events` log (`SUPERSEDE`, `RESTORE`, `CROSS_SCOPE_READ`, `HARD_DELETE_IDENTITY`, `RETENTION_PURGE`, `TOKEN_CREATED`, `TOKEN_REVOKED`), SHA-256 `FILE` node drift checks, per-identity hard delete, and admin retention purge. |
+
+---
+
+## How It Works: AI Agents, Permanent Memory & Cost Reduction
+
+### 1. How to Use AnchorGraph with AI Agents
+
+AnchorGraph sits alongside your coding agent (Claude Code, Cursor, Windsurf, Cline, or a custom TypeScript/Python agent) as a local or self-hosted **MCP (Model Context Protocol) / REST memory server**. Every agent turn follows a simple two-call loop:
+
+```text
+  Before a turn (Read)                         After a turn (Write)
+  ────────────────────                         ────────────────────
+  1. Agent calls assemble_context()            3. Agent finishes task & calls log_interaction()
+     (or get_onboarding_brief at start)           (or hook / UI Diff-Before-Compile review)
+  2. AnchorGraph runs local SQLite             4. Durable facts & edges are saved to SQLite;
+     FTS5 + trigram + 1-hop graph                 outdated decisions are marked "superseded"
+     and returns a <=800-token packet             so future turns never see stale rules
+```
+
+1. **Mint a scoped Bearer token (`ag_tok_...`):** Create one token per developer or agent in **MCP & Self-Host → Scoped API Tokens**. The server derives `userId` and `role` strictly from that token.
+2. **Connect your agent:** Run `node scripts/install-agent.mjs --agent claude-code` (or `cursor`, `windsurf`, `cline`, `custom`) to paste the MCP config, or embed `sdks/typescript` / `sdks/python` in your custom agent loop.
+3. **Read before reasoning:** Call `assemble_context` with the current task query and a `tokenBudget` (e.g., `600–800` tokens). Inject the returned `promptPacket` into the agent's prompt instead of pasting old chat transcripts.
+4. **Write after confirming:** Call `log_interaction` (or review proposed graph updates in the **Diff-Before-Compile** UI) to save confirmed architecture decisions, bug root causes, file constraints, and test commands.
+
+### 2. How It Creates Permanent, Long-Term Memory
+
+Standard AI chat sessions are ephemeral: once you start a new thread, compact the context window, or switch from Claude Code to Cursor, everything the agent learned disappears. AnchorGraph makes memory permanent and reliable over months in four ways:
+
+- **Durable On-Disk Graph (`data/anchorgraph.db`):** Instead of raw chat logs, AnchorGraph stores structured, typed nodes (`architecture`, `decision`, `file`, `command`, `bug`, `agent_run`) connected by typed relationships (`DEPENDS_ON`, `FIXES`, `SUPERSEDES`, `REFERENCES`) inside a persistent SQLite database (local disk or mounted container volume).
+- **Portable Across Sessions & Agents:** Because memory lives in AnchorGraph rather than inside one IDE's chat history, a constraint recorded by Claude Code today can be retrieved by Cursor, Cline, or a Python automation script weeks later.
+- **Versioned Memory Instead of Append-Only Bloat (`SUPERSEDES`):** Flat memory stores degrade over time because superseded decisions stay mixed with current ones. AnchorGraph explicitly versions facts (`current` vs. `superseded`): when a new decision replaces an old one, the old fact is archived in the tamper-evident audit log and excluded from future context packets by default.
+- **Per-User Isolation + Org-Shared Invariants:** Team-wide rules (`org-shared`) are available to every connected agent, while personal branch work stays strictly isolated to the authenticated token's `userId`.
+
+### 3. How It Reduces AI Token & API Costs
+
+LLM costs spike in multi-session engineering work for two reasons: **replaying huge raw histories on every turn**, and **wasted retries when an agent forgets a prior constraint or follows an outdated decision**.
+
+- **Hard Token Budget on Every Read (`0` retrieval API cost):** Instead of re-sending 5,000–20,000+ tokens of past conversation and files on each turn, `assemble_context` runs locally in SQLite (<10 ms, zero embedding API calls) and packs only the highest-ranked `current` facts + 1-hop dependencies inside your `tokenBudget` (e.g., `800` tokens).
+- **Cheap-Model Write Compilation:** Optional LLM extraction (`POST /interactions/preview`) runs *only* on write turns when compiling new memories—and can be backed by a low-cost Flash/mini model (`gemini-2.5-flash`, `gpt-4.1-mini`, `deepseek-chat`, Groq, etc.) while your main agent runs on a frontier reasoning model.
+- **Honest Cost Math (No Inflated Claims):** Gross token savings are highest on long-running workflows that would otherwise replay large histories (`55.6%–95.7%` gross packet reduction vs. naive full-history replay in our benchmark below). Real-world **net** savings depend on how much history your agent replays, whether your LLM provider already gives prompt-caching discounts, and how often you run write-turn extraction. AnchorGraph tracks both **gross avoided tokens** and **extraction LLM overhead** live in its **Cost & Token ROI** dashboard so you can measure real net savings on your own workload.
 
 ---
 

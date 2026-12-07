@@ -455,6 +455,44 @@ npm run benchmark`;
   return (
     <div className="h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-6">
       <div className="max-w-6xl mx-auto space-y-6">
+        {/* How AnchorGraph Works with AI Agents */}
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
+          <div className="pb-4 border-b border-slate-100 dark:border-slate-800">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+              How AnchorGraph Works with AI Agents
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+              Connect any MCP-compatible coding agent or custom SDK in two calls per turn—read a budgeted packet before reasoning, save confirmed facts afterward.
+            </p>
+          </div>
+          <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                1. Use with AI Agents (MCP / SDK)
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Mint a user-scoped <code className="font-mono">ag_tok_*</code> token below and paste the config into Claude Code, Cursor, Windsurf, Cline, or your SDK. Before a task, the agent calls <code className="font-mono">assemble_context</code>; after finishing, it calls <code className="font-mono">log_interaction</code>.
+              </p>
+            </div>
+            <div className="p-4 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                2. Permanent, Versioned Memory
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Facts (<code className="font-mono">architecture</code>, <code className="font-mono">decision</code>, <code className="font-mono">file</code>, <code className="font-mono">bug</code>, <code className="font-mono">command</code>) persist in SQLite across restarts and tools. Outdated rules are marked <code className="font-mono">superseded</code> instead of polluting future prompts.
+              </p>
+            </div>
+            <div className="p-4 rounded-md bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-1.5">
+              <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                3. Token &amp; Cost Reduction
+              </div>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Reads run locally in SQLite (zero embedding API cost) and cap context to your <code className="font-mono">tokenBudget</code> (e.g. 600–800 tok) instead of replaying full chat histories. Optional write compilation can use a low-cost Flash/mini model; net savings are tracked live in Cost &amp; ROI.
+              </p>
+            </div>
+          </div>
+        </section>
+
         {/* Scoped Bearer Token Manager */}
         <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
           <div className="flex flex-wrap items-start justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800">
